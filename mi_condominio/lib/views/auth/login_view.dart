@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
-import '../dashboard/resident_dashboard_view.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../admin/building_setup_view.dart';
 import '../dashboard/admin_dashboard_view.dart';
-import 'role_selector.dart';
+import '../dashboard/resident_dashboard_view.dart';
+import '../admin/visitor_log_view.dart';
+import '../../widgets/custom_button.dart'; // 👈 Importamos el botón reutilizable
 
 class LoginView extends StatefulWidget {
   const LoginView({super.key});
@@ -17,16 +20,8 @@ class _LoginViewState extends State<LoginView> {
   final _formKey = GlobalKey<FormState>();
 
   // Variables de estado
-  String _selectedRole = 'Residente'; // Valor por defecto
   bool _obscurePassword = true;
   bool _isLoading = false;
-
-  // Lista de roles disponibles
-  final List<String> _roles = [
-    'Residente',
-    'Administrador / Junta',
-    'Vigilancia / Portería',
-  ];
 
   @override
   void dispose() {
@@ -36,49 +31,107 @@ class _LoginViewState extends State<LoginView> {
     super.dispose();
   }
 
-void _handleLogin() {
-    // Validar que los campos cumplan las reglas
-    if (_formKey.currentState!.validate()) {
-      setState(() => _isLoading = true);
+  Future<void> _handleLogin() async {
+    // Validar que los campos cumplan las reglas del formulario
+    if (!_formKey.currentState!.validate()) return;
 
-      // Simulación de espera de conexión al servidor (2 segundos)
-      Future.delayed(const Duration(seconds: 2), () {
-        if (!mounted) return;
-        setState(() => _isLoading = false);
+    setState(() => _isLoading = true);
 
-        // Mensaje temporal de confirmación
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Iniciando sesión como $_selectedRole (${_emailController.text})',
-            ),
-            backgroundColor: Colors.green,
-          ),
-        );
+    try {
+      final supabase = Supabase.instance.client;
+      final email = _emailController.text.trim();
+      final password = _passwordController.text.trim();
 
-        // ========================================================
-        // AQUÍ ESTÁ EL CAMBIO:
-        // En lugar de ir directo al dashboard, enviamos al usuario 
-        // al selector de roles (RoleSelectorView).
-        // ========================================================
-        
-        // Simulamos los roles que este usuario tiene permitidos en la base de datos
-        List<String> rolesPermitidosDelUsuario = [
-          'Residente', 
-          'Administrador / Junta de Condominio',
-          'Vigilancia / Garita'
-        ];
+      // 1. Autenticación real con Supabase Auth
+      final authResponse = await supabase.auth.signInWithPassword(
+        email: email,
+        password: password,
+      );
 
+      final user = authResponse.user;
+      if (user == null) {
+        throw 'No se pudo obtener la sesión del usuario.';
+      }
+
+      // 2. Consultar el perfil del usuario en la tabla 'profiles'
+      final profile = await supabase
+          .from('profiles')
+          .select('role, building_id')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      if (!mounted) return;
+
+      // 3. Manejar primer ingreso o ausencia de perfil (Admin configurando por primera vez)
+      if (profile == null) {
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(
-            builder: (context) => RoleSelectorView(
-              userEmail: _emailController.text,
-              availableRoles: rolesPermitidosDelUsuario,
-            ),
+            builder: (context) => BuildingSetupView(adminEmail: email),
           ),
         );
-      });
+        return;
+      }
+
+      final String role = profile['role'] ?? 'resident';
+      final buildingId = profile['building_id'];
+
+      // 4. Redirección inteligente según el rol y si ya configuró su edificio
+      if (role == 'admin') {
+        if (buildingId == null) {
+          // Administrador nuevo que aún no registra su edificio
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (context) => BuildingSetupView(adminEmail: email),
+            ),
+          );
+        } else {
+          // Administrador con edificio ya registrado
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (context) => AdminDashboardView(userEmail: email),
+            ),
+          );
+        }
+      } else if (role == 'security') {
+        // Personal de vigilancia / portería
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (context) => const VisitorLogView(),
+          ),
+        );
+      } else {
+        // Residente por defecto
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (context) => ResidentDashboardView(userEmail: email),
+          ),
+        );
+      }
+    } on AuthException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error de acceso: ${e.message}'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Ocurrió un error: $e'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -128,32 +181,6 @@ void _handleLogin() {
                         style: TextStyle(color: Colors.grey[600]),
                       ),
                       const SizedBox(height: 32),
-
-                      // Selector de Rol
-                      DropdownButtonFormField<String>(
-                        value: _selectedRole,
-                        decoration: InputDecoration(
-                          labelText: 'Perfil de acceso',
-                          prefixIcon: const Icon(Icons.badge_outlined),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        items: _roles.map((String role) {
-                          return DropdownMenuItem<String>(
-                            value: role,
-                            child: Text(role),
-                          );
-                        }).toList(),
-                        onChanged: (String? newValue) {
-                          if (newValue != null) {
-                            setState(() {
-                              _selectedRole = newValue;
-                            });
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 16),
 
                       // Campo de Correo Electrónico
                       TextFormField(
@@ -214,35 +241,14 @@ void _handleLogin() {
                       ),
                       const SizedBox(height: 24),
 
-                      // Botón de Iniciar Sesión
-                      SizedBox(
-                        height: 50,
-                        child: ElevatedButton(
-                          onPressed: _isLoading ? null : _handleLogin,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.indigo,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          child: _isLoading
-                              ? const SizedBox(
-                                  height: 24,
-                                  width: 24,
-                                  child: CircularProgressIndicator(
-                                    color: Colors.white,
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Text(
-                                  'Iniciar Sesión',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                        ),
+                      // Botón de Iniciar Sesión usando CustomButton
+                      CustomButton(
+                        text: 'Iniciar Sesión',
+                        icon: Icons.login_rounded,
+                        backgroundColor: Colors.indigo.shade900,
+                        isLoading: _isLoading,
+                        height: 48,
+                        onPressed: _handleLogin,
                       ),
                     ],
                   ),

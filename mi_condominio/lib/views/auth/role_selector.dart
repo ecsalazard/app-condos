@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../dashboard/resident_dashboard_view.dart';
 import '../dashboard/admin_dashboard_view.dart';
-import '../security/visitor_log_view.dart'; // ✨ AGREGADO: Importamos la garita
+import '../admin/visitor_log_view.dart'; // ✨ AGREGADO: Importamos la garita
 import 'login_view.dart';
 
 class RoleSelectorView extends StatelessWidget {

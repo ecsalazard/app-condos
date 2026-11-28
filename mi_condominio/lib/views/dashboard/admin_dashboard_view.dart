@@ -1,12 +1,18 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../auth/login_view.dart';
 import '../../views/financial/admin_ledger_view.dart';
+import '../financial/building_expenses_view.dart';
 import '../financial/issue_receipts_view.dart';
 import '../financial/units_management_view.dart';
-import '../security/visitor_log_view.dart';
-import '../communication/announcements_view.dart';
-import '../spaces/admin_reservations_view.dart';
-import '../../widgets/custom_button.dart'; // 👈 Importamos el botón reutilizable
+import '../financial/delinquency_report_view.dart'; // 👈 Nueva vista de Reporte Financiero/Morosidad
+import '../admin/visitor_log_view.dart';
+import '../admin/create_announcement_view.dart'; // 👈 Ruta correcta para publicar avisos
+import '../admin/admin_reservations_view.dart';
+import '../community/maintenance_view.dart'; // Si el admin también quiere ver el helpdesk
+import '../community/polls_view.dart'; // 👈 Módulo de votaciones y asambleas
+import '../community/packages_view.dart'; // 👈 Módulo de paquetería
+import '../../widgets/custom_button.dart'; // 👈 Botón reutilizable
 
 class AdminDashboardView extends StatelessWidget {
   final String userEmail;
@@ -25,10 +31,13 @@ class AdminDashboardView extends StatelessWidget {
           IconButton(
             icon: const Icon(Icons.logout),
             tooltip: 'Cerrar sesión',
-            onPressed: () {
-              Navigator.pushReplacement(
+            onPressed: () async {
+              await Supabase.instance.client.auth.signOut();
+              if (!context.mounted) return;
+              Navigator.pushAndRemoveUntil(
                 context,
                 MaterialPageRoute(builder: (context) => const LoginView()),
+                (route) => false,
               );
             },
           ),
@@ -118,14 +127,14 @@ class AdminDashboardView extends StatelessWidget {
             ),
             const SizedBox(height: 12),
 
-            // Cuadrícula compacta usando CustomButton
+            // Cuadrícula compacta usando CustomButton y conectando todos los módulos
             GridView.count(
               crossAxisCount: 2,
               crossAxisSpacing: 12,
               mainAxisSpacing: 12,
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              childAspectRatio: 2.3, // 👈 Proporción compacta para botones limpios
+              childAspectRatio: 2.3, // Proporción compacta
               children: [
                 CustomButton(
                   text: 'Control Unidades',
@@ -169,36 +178,47 @@ class AdminDashboardView extends StatelessWidget {
                     );
                   },
                 ),
+                // 👈 Conectado a la vista completa de reporte financiero y morosidad
                 CustomButton(
                   text: 'Unidades Morosas',
                   icon: Icons.money_off,
                   backgroundColor: Colors.redAccent,
                   height: 44,
                   onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Listado de morosos y restricciones.')),
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const DelinquencyReportView(),
+                      ),
                     );
                   },
                 ),
-                CustomButton(
+                  CustomButton(
                   text: 'Proveedores y Gastos',
                   icon: Icons.receipt_long,
                   backgroundColor: Colors.purple.shade700,
                   height: 44,
                   onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Control de facturas y servicios operativos.')),
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const BuildingExpensesView(),
+                      ),
                     );
                   },
                 ),
+                // 👈 Conectado al nuevo módulo de Votaciones/Asambleas
                 CustomButton(
-                  text: 'Helpdesk Averías',
-                  icon: Icons.handyman,
-                  backgroundColor: Colors.blue.shade700,
+                  text: 'Votaciones',
+                  icon: Icons.how_to_vote_outlined,
+                  backgroundColor: Colors.cyan.shade800,
                   height: 44,
                   onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Bandeja de reportes de mantenimiento.')),
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const PollsView(),
+                      ),
                     );
                   },
                 ),
@@ -216,6 +236,7 @@ class AdminDashboardView extends StatelessWidget {
                     );
                   },
                 ),
+                // 👈 Conectado a la vista real de creación de avisos
                 CustomButton(
                   text: 'Publicar Avisos',
                   icon: Icons.announcement,
@@ -225,7 +246,7 @@ class AdminDashboardView extends StatelessWidget {
                     Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (context) => const AnnouncementsView(isAdmin: true),
+                        builder: (context) => const CreateAnnouncementView(),
                       ),
                     );
                   },
@@ -240,6 +261,36 @@ class AdminDashboardView extends StatelessWidget {
                       context,
                       MaterialPageRoute(
                         builder: (context) => const VisitorLogView(),
+                      ),
+                    );
+                  },
+                ),
+                // 👈 Conectado al módulo de control de paquetería
+                CustomButton(
+                  text: 'Paquetería',
+                  icon: Icons.local_shipping_outlined,
+                  backgroundColor: Colors.deepPurple,
+                  height: 44,
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const PackagesView(),
+                      ),
+                    );
+                  },
+                ),
+                // Reportes de Mantenimiento / Averías
+                CustomButton(
+                  text: 'Reportar Avería',
+                  icon: Icons.build_outlined,
+                  backgroundColor: Colors.blueGrey,
+                  height: 44,
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const MaintenanceView(),
                       ),
                     );
                   },
@@ -271,6 +322,7 @@ class _KpiCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    print('Renderizando _KpiCard para $title con valor $value');
     return Card(
       elevation: 2,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

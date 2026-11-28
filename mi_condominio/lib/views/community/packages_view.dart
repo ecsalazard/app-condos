@@ -1,22 +1,7 @@
 import 'package:flutter/material.dart';
-
-class PackageModel {
-  final String id;
-  final String trackingNumber;
-  final String courier;
-  final String receivedDate;
-  String status; // 'En Garita', 'Retirado'
-  final String receivedByGuard;
-
-  PackageModel({
-    required this.id,
-    required this.trackingNumber,
-    required this.courier,
-    required this.receivedDate,
-    required this.status,
-    required this.receivedByGuard,
-  });
-}
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../models/package_model.dart';
+import '../admin/register_package_view.dart';
 
 class PackagesView extends StatefulWidget {
   const PackagesView({super.key});
@@ -26,89 +11,216 @@ class PackagesView extends StatefulWidget {
 }
 
 class _PackagesViewState extends State<PackagesView> {
-  final List<PackageModel> _packages = [
-    PackageModel(
-      id: 'pkg_01',
-      trackingNumber: 'AMZ-998234',
-      courier: 'Amazon / Delivery',
-      receivedDate: 'Hoy, 2:15 PM',
-      status: 'En Garita',
-      receivedByGuard: 'Garita Principal',
-    ),
-    PackageModel(
-      id: 'pkg_02',
-      trackingNumber: 'DHL-445120',
-      courier: 'DHL Express',
-      receivedDate: 'Ayer, 10:30 AM',
-      status: 'Retirado',
-      receivedByGuard: 'Garita Principal',
-    ),
-  ];
+  final supabase = Supabase.instance.client;
+  bool _isAdmin = false;
+  late Future<List<PackageModel>> _packagesFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _packagesFuture = _fetchPackages();
+  }
+
+  Future<List<PackageModel>> _fetchPackages() async {
+    final user = supabase.auth.currentUser;
+    if (user == null) return [];
+
+    final profile = await supabase
+        .from('profiles')
+        .select('building_id, unit_id, role')
+        .eq('id', user.id)
+        .single();
+
+    final buildingId = profile['building_id'];
+    final unitId = profile['unit_id'];
+    final role = profile['role'] ?? 'resident';
+
+    _isAdmin = (role == 'admin');
+
+    if (buildingId == null) return [];
+
+    // Construimos la consulta con join a 'units' para mostrar el número de apto
+    var query = supabase
+        .from('packages')
+        .select('*, units(tower, unit_number)')
+        .eq('building_id', buildingId);
+
+    // Si es residente, filtramos solo los paquetes de su apartamento
+    if (!_isAdmin && unitId != null) {
+      query = query.eq('unit_id', unitId);
+    }
+
+    final response = await query.order('received_at', ascending: false);
+
+    return (response as List).map((json) => PackageModel.fromJson(json)).toList();
+  }
+
+  Future<void> _markAsDelivered(String packageId) async {
+    try {
+      await supabase.from('packages').update({
+        'status': 'delivered',
+        'delivered_at': DateTime.now().toIso8601String(),
+      }).eq('id', packageId);
+
+      setState(() {
+        _packagesFuture = _fetchPackages();
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Paquete marcado como entregado'), backgroundColor: Colors.green),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al actualizar: $e'), backgroundColor: Colors.red),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.grey[100],
       appBar: AppBar(
-        title: const Text('Buzón de Paquetería'),
+        title: const Text('Control de Paquetería'),
         backgroundColor: Colors.indigo.shade900,
         foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: () => setState(() => _packagesFuture = _fetchPackages()),
+          ),
+        ],
       ),
-      body: ListView.builder(
-        padding: const EdgeInsets.all(16.0),
-        itemCount: _packages.length,
-        itemBuilder: (context, index) {
-          final pkg = _packages[index];
-          bool isPending = pkg.status == 'En Garita';
-          return Card(
-            elevation: 2,
-            margin: const EdgeInsets.only(bottom: 12),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
+      // Si es admin, mostramos botón flotante para registrar nueva encomienda
+      floatingActionButton: _isAdmin
+          ? FloatingActionButton.extended(
+              backgroundColor: Colors.indigo.shade800,
+              foregroundColor: Colors.white,
+              icon: const Icon(Icons.add_box_rounded),
+              label: const Text('Registrar Paquete'),
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const RegisterPackageView()),
+                );
+                setState(() => _packagesFuture = _fetchPackages());
+              },
+            )
+          : null,
+      body: FutureBuilder<List<PackageModel>>(
+        future: _packagesFuture,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+
+          if (snapshot.hasError) {
+            return Center(child: Text('Error: ${snapshot.error}'));
+          }
+
+          final packages = snapshot.data ?? [];
+
+          if (packages.isEmpty) {
+            return Center(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  Icon(Icons.inventory_2_outlined, size: 64, color: Colors.grey[400]),
+                  const SizedBox(height: 16),
+                  const Text('No hay paquetes registrados.', style: TextStyle(color: Colors.grey, fontSize: 16)),
+                ],
+              ),
+            );
+          }
+
+          return ListView.builder(
+            padding: const EdgeInsets.all(16),
+            itemCount: packages.length,
+            itemBuilder: (context, index) {
+              final pkg = packages[index];
+              final isPending = pkg.status == 'pending';
+
+              return Card(
+                elevation: 2,
+                margin: const EdgeInsets.only(bottom: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                child: Padding(
+                  padding: const EdgeInsets.all(16.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Icon(Icons.local_shipping_outlined, color: Colors.indigo.shade800),
-                          const SizedBox(width: 8),
-                          Text(
-                            pkg.courier,
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.local_shipping_rounded,
+                                color: isPending ? Colors.orange.shade800 : Colors.green.shade700,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                pkg.courier,
+                                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                              ),
+                            ],
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: isPending ? Colors.orange.shade50 : Colors.green.shade50,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: isPending ? Colors.orange : Colors.green),
+                            ),
+                            child: Text(
+                              isPending ? 'EN CONSERJERÍA' : 'ENTREGADO',
+                              style: TextStyle(
+                                color: isPending ? Colors.orange.shade900 : Colors.green.shade800,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: isPending ? Colors.orange.withOpacity(0.1) : Colors.green.withOpacity(0.1),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: isPending ? Colors.orange : Colors.green),
-                        ),
-                        child: Text(
-                          pkg.status,
-                          style: TextStyle(
-                            color: isPending ? Colors.orange.shade800 : Colors.green.shade800,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
+                      const SizedBox(height: 10),
+                      if (_isAdmin && pkg.unitNumber != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            'Destinatario: ${pkg.unitNumber}',
+                            style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo),
                           ),
                         ),
+                      Text('Descripción: ${pkg.description}', style: const TextStyle(fontSize: 14)),
+                      if (pkg.trackingCode != null && pkg.trackingCode!.isNotEmpty)
+                        Text('Guía: ${pkg.trackingCode}', style: TextStyle(color: Colors.grey[600], fontSize: 13)),
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Recibido: ${pkg.receivedAt.split('T')[0]}',
+                            style: TextStyle(color: Colors.grey[500], fontSize: 12),
+                          ),
+                          if (_isAdmin && isPending)
+                            ElevatedButton.icon(
+                              onPressed: () => _markAsDelivered(pkg.id),
+                              icon: const Icon(Icons.check, size: 16, color: Colors.white),
+                              label: const Text('Entregar', style: TextStyle(color: Colors.white, fontSize: 12)),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.green.shade700,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ),
-                  const Divider(height: 20),
-                  Text('Guía / Tracking: ${pkg.trackingNumber}', style: TextStyle(color: Colors.grey[700])),
-                  const SizedBox(height: 4),
-                  Text('Recibido: ${pkg.receivedDate}', style: TextStyle(color: Colors.grey[600], fontSize: 13)),
-                  const SizedBox(height: 4),
-                  Text('Ubicación actual: Resguardado en ${pkg.receivedByGuard}', style: TextStyle(color: Colors.grey[600], fontSize: 13)),
-                ],
-              ),
-            ),
+                ),
+              );
+            },
           );
         },
       ),

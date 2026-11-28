@@ -1,13 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../auth/login_view.dart';
 import '../financial/receipts_list_view.dart';
 import '../financial/payment_report_view.dart';
-import '../communication/announcements_view.dart';
+import '../resident/announcements_list_view.dart';
 import '../spaces/spaces_list_view.dart';
-import '../security/create_authorization_view.dart';
+import '../resident/create_authorization_view.dart';
+import '../community/maintenance_view.dart';
 import '../community/packages_view.dart';
 import '../community/polls_view.dart';
-import '../../widgets/custom_button.dart'; // 👈 Importamos el botón reutilizable
+import '../../widgets/custom_button.dart'; // 👈 Tu botón reutilizable
 
 class ResidentDashboardView extends StatelessWidget {
   final String userEmail;
@@ -26,10 +28,13 @@ class ResidentDashboardView extends StatelessWidget {
           IconButton(
             icon: const Icon(Icons.logout),
             tooltip: 'Cerrar sesión',
-            onPressed: () {
-              Navigator.pushReplacement(
+            onPressed: () async {
+              await Supabase.instance.client.auth.signOut();
+              if (!context.mounted) return;
+              Navigator.pushAndRemoveUntil(
                 context,
                 MaterialPageRoute(builder: (context) => const LoginView()),
+                (route) => false,
               );
             },
           ),
@@ -40,7 +45,7 @@ class ResidentDashboardView extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Tarjeta de Bienvenida e Información de la Unidad
+            // Tarjeta de Bienvenida e Información de la Unidad (Tu diseño original)
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -97,14 +102,14 @@ class ResidentDashboardView extends StatelessWidget {
             ),
             const SizedBox(height: 12),
 
-            // Cuadrícula compacta usando CustomButton
+            // Cuadrícula compacta usando tus CustomButton y parámetros originales
             GridView.count(
               crossAxisCount: 2,
               crossAxisSpacing: 12,
               mainAxisSpacing: 12,
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              childAspectRatio: 2.3, // 👈 Proporción ideal para botones compactos y limpios
+              childAspectRatio: 2.3, // Proporción compacta
               children: [
                 // 1. Mis Recibos y Estado de Cuenta
                 CustomButton(
@@ -116,7 +121,7 @@ class ResidentDashboardView extends StatelessWidget {
                     Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (context) => const ReceiptsListView(unitNumber: 'Torre A - 402'),
+                        builder: (context) => const ReceiptsListView(),
                       ),
                     );
                   },
@@ -132,17 +137,13 @@ class ResidentDashboardView extends StatelessWidget {
                     Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (context) => const PaymentReportView(
-                          receiptId: 'rec_general',
-                          period: 'Pago General / Abono',
-                          amountToPay: 0.0,
-                        ),
+                        builder: (context) => const PaymentReportView(),
                       ),
                     );
                   },
                 ),
 
-                // 3. Reservar Áreas Comunes
+                // 3. Reservar Áreas Comunes (Conectado a SpacesListView)
                 CustomButton(
                   text: 'Reservar Áreas',
                   icon: Icons.event_available_outlined,
@@ -171,9 +172,7 @@ class ResidentDashboardView extends StatelessWidget {
                     Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (context) => const CreateAuthorizationView(
-                          unitNumber: 'Torre A - 402',
-                        ),
+                        builder: (context) => const CreateAuthorizationView(),
                       ),
                     );
                   },
@@ -189,7 +188,7 @@ class ResidentDashboardView extends StatelessWidget {
                     Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (context) => const AnnouncementsView(isAdmin: false),
+                        builder: (context) => const AnnouncementsListView(),
                       ),
                     );
                   },
@@ -202,8 +201,11 @@ class ResidentDashboardView extends StatelessWidget {
                   backgroundColor: Colors.blueGrey,
                   height: 44,
                   onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Módulo de reporte de averías próximamente.')),
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const MaintenanceView(),
+                      ),
                     );
                   },
                 ),

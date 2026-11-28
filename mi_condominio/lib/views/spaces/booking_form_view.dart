@@ -132,7 +132,7 @@ class _BookingFormViewState extends State<BookingFormView> {
 
                       // Selector de Espacio
                       DropdownButtonFormField<String>(
-                        value: _selectedSpace,
+                        initialValue: _selectedSpace,
                         decoration: InputDecoration(
                           labelText: 'Área Común',
                           prefixIcon: const Icon(Icons.place_outlined),
@@ -166,7 +166,7 @@ class _BookingFormViewState extends State<BookingFormView> {
 
                       // Selector de Horario
                       DropdownButtonFormField<String>(
-                        value: _selectedTimeSlot,
+                        initialValue: _selectedTimeSlot,
                         decoration: InputDecoration(
                           labelText: 'Bloque Horario',
                           prefixIcon: const Icon(Icons.access_time),

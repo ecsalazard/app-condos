@@ -1,0 +1,51 @@
+lib
+  |-models
+  |  |-announcement_model.dart
+  |  |-condominium_model.dart
+  |  |-receipt_model.dart
+  |  |-user_model.dart
+  |  |-unit_model.dart
+  |  |-reservation_model.dart
+  |  |-visitor_model.dart
+  |  |-payment_model.dart
+  |-core
+  |  |-theme
+  |  |-constants
+  |  |-utils
+  |  |-network
+  |-views
+  |  |-financial
+  |  |  |-receipts_list_view.dart
+  |  |  |-issue_receipts_view.dart
+  |  |  |-payment_report_view.dart
+  |  |  |-payment_reconciliation_view.dart
+  |  |  |-units_management_view.dart
+  |  |  |-admin_ledger_view.dart
+  |  |-auth
+  |  |  |-role_selector.dart
+  |  |  |-login_view.dart
+  |  |-admin
+  |  |  |-admin_reservations_view.dart
+  |  |  |-create_announcement_view.dart
+  |  |  |-visitor_log_view.dart
+  |  |  |-building_setup_view.dart.dart
+  |  |-spaces
+  |  |  |-booking_form_view.dart
+  |  |  |-spaces_list_view.dart
+  |  |  |-admin_reservations_view.dart
+  |  |-dashboard
+  |  |  |-admin_dashboard_view.dart
+  |  |  |-resident_dashboard_view.dart
+  |  |-resident
+  |  |  |-create_authorization_view.dart
+  |  |  |-announcements_list_view.dart
+  |  |  |-create_reservation_view.dart
+  |  |-community
+  |  |  |-polls_view.dart
+  |  |  |-packages_view.dart
+  |-main.dart
+  |-widgets
+  |  |-app_drawer.dart
+  |  |-custom_card.dart
+  |  |-custom_button.dart
+  |  |-status_badge.dart
