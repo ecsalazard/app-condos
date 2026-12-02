@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/ticket_model.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor de contexto global
 
 class MaintenanceView extends StatefulWidget {
   const MaintenanceView({super.key});
@@ -25,15 +26,21 @@ class _MaintenanceViewState extends State<MaintenanceView> {
     final user = supabase.auth.currentUser;
     if (user == null) return [];
 
+    // Verificamos si el usuario autenticado es admin/superadmin real
     final profile = await supabase
         .from('profiles')
-        .select('building_id, unit_id, role')
+        .select('role')
         .eq('id', user.id)
-        .single();
+        .maybeSingle();
 
-    final buildingId = profile['building_id'];
-    final unitId = profile['unit_id'];
-    _isAdmin = (profile['role'] == 'admin');
+    final userRole = profile?['role'];
+    _isAdmin = (userRole == 'admin' || userRole == 'superadmin');
+
+    // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
+    final contextData = await BuildingContext.instance.resolveResidentContext();
+    final buildingId = contextData['building_id'];
+    final unitId = contextData['unit_id'];
+    final isPreview = contextData['is_preview'] == 'true';
 
     if (buildingId == null) return [];
 
@@ -42,7 +49,8 @@ class _MaintenanceViewState extends State<MaintenanceView> {
         .select('*, units(tower, unit_number)')
         .eq('building_id', buildingId);
 
-    if (!_isAdmin && unitId != null) {
+    // Si es un residente real o el superadmin está en Modo Vista Previa, filtramos por su unidad
+    if (!(_isAdmin && !isPreview) && unitId != null) {
       query = query.eq('unit_id', unitId);
     }
 
@@ -50,10 +58,17 @@ class _MaintenanceViewState extends State<MaintenanceView> {
     return (response as List).map((json) => TicketModel.fromJson(json)).toList();
   }
 
-  void _showCreateTicketModal() {
+  void _showCreateTicketModal() async {
     final titleController = TextEditingController();
     final descController = TextEditingController();
     String category = 'Plomería';
+
+    // Obtenemos el contexto actual para asegurar que se cree en la unidad correcta (incluso en preview)
+    final contextData = await BuildingContext.instance.resolveResidentContext();
+    final buildingId = contextData['building_id'];
+    final unitId = contextData['unit_id'];
+
+    if (!mounted) return;
 
     showModalBottomSheet(
       context: context,
@@ -96,13 +111,16 @@ class _MaintenanceViewState extends State<MaintenanceView> {
                 height: 44,
                 onPressed: () async {
                   if (titleController.text.isEmpty || descController.text.isEmpty) return;
-                  
-                  final user = supabase.auth.currentUser;
-                  final profile = await supabase.from('profiles').select('building_id, unit_id').eq('id', user!.id).single();
+                  if (buildingId == null || unitId == null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Error: No se encontró edificio o unidad asociada.')),
+                    );
+                    return;
+                  }
 
                   await supabase.from('maintenance_tickets').insert({
-                    'building_id': profile['building_id'],
-                    'unit_id': profile['unit_id'],
+                    'building_id': buildingId,
+                    'unit_id': unitId,
                     'title': titleController.text.trim(),
                     'description': descController.text.trim(),
                     'category': category,
@@ -149,8 +167,7 @@ class _MaintenanceViewState extends State<MaintenanceView> {
             padding: const EdgeInsets.all(16),
             itemCount: tickets.length,
             itemBuilder: (context, index) {
-              final t = tickets.isEmpty ? null : tickets[index];
-              if (t == null) return const SizedBox.shrink();
+              final t = tickets[index];
               
               Color statusColor = Colors.orange;
               String statusText = 'PENDIENTE';
@@ -169,7 +186,7 @@ class _MaintenanceViewState extends State<MaintenanceView> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(t.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                          Expanded(child: Text(t.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(color: statusColor.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8), border: Border.all(color: statusColor)),

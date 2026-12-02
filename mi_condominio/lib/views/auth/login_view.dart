@@ -4,7 +4,8 @@ import '../admin/building_setup_view.dart';
 import '../dashboard/admin_dashboard_view.dart';
 import '../dashboard/resident_dashboard_view.dart';
 import '../admin/visitor_log_view.dart';
-import '../../widgets/custom_button.dart'; // 👈 Importamos el botón reutilizable
+import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 
 class LoginView extends StatefulWidget {
   const LoginView({super.key});
@@ -76,9 +77,26 @@ class _LoginViewState extends State<LoginView> {
       final String role = profile['role'] ?? 'resident';
       final buildingId = profile['building_id'];
 
-      // 4. Redirección inteligente según el rol y si ya configuró su edificio
-      if (role == 'admin') {
-        if (buildingId == null) {
+      // 4. CARGAR CONTEXTO DE EDIFICIOS ANTES DE REDIRIGIR
+      if (role == 'superadmin') {
+        // El Superadmin carga TODOS los edificios del sistema
+        final allBuildings = await supabase.from('buildings').select('id, name');
+        BuildingContext.instance.setBuildings(
+          List<Map<String, dynamic>>.from(allBuildings),
+        );
+      } else if (role == 'admin' && buildingId != null) {
+        // El Administrador normal carga únicamente su edificio asignado
+        final singleBuilding = await supabase
+            .from('buildings')
+            .select('id, name')
+            .eq('id', buildingId)
+            .single();
+        BuildingContext.instance.setBuildings([singleBuilding]);
+      }
+
+      // 5. Redirección inteligente según el rol y si ya configuró su edificio
+      if (role == 'superadmin' || role == 'admin') {
+        if (buildingId == null && role != 'superadmin') {
           // Administrador nuevo que aún no registra su edificio
           Navigator.pushReplacement(
             context,
@@ -87,7 +105,7 @@ class _LoginViewState extends State<LoginView> {
             ),
           );
         } else {
-          // Administrador con edificio ya registrado
+          // Administrador (o Superadmin) con acceso al panel
           Navigator.pushReplacement(
             context,
             MaterialPageRoute(
@@ -137,12 +155,12 @@ class _LoginViewState extends State<LoginView> {
 
   @override
   Widget build(BuildContext context) {
+    // El método build se mantiene exactamente igual a tu diseño original
     return Scaffold(
       backgroundColor: Colors.grey[100],
       body: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24.0),
-          // ConstrainedBox evita que el formulario se vea gigante en la versión Web
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
             child: Card(
@@ -158,7 +176,6 @@ class _LoginViewState extends State<LoginView> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Ícono y Título de la App
                       const Icon(
                         Icons.apartment_rounded,
                         size: 64,
@@ -181,8 +198,6 @@ class _LoginViewState extends State<LoginView> {
                         style: TextStyle(color: Colors.grey[600]),
                       ),
                       const SizedBox(height: 32),
-
-                      // Campo de Correo Electrónico
                       TextFormField(
                         controller: _emailController,
                         keyboardType: TextInputType.emailAddress,
@@ -205,8 +220,6 @@ class _LoginViewState extends State<LoginView> {
                         },
                       ),
                       const SizedBox(height: 16),
-
-                      // Campo de Contraseña
                       TextFormField(
                         controller: _passwordController,
                         obscureText: _obscurePassword,
@@ -240,8 +253,6 @@ class _LoginViewState extends State<LoginView> {
                         },
                       ),
                       const SizedBox(height: 24),
-
-                      // Botón de Iniciar Sesión usando CustomButton
                       CustomButton(
                         text: 'Iniciar Sesión',
                         icon: Icons.login_rounded,

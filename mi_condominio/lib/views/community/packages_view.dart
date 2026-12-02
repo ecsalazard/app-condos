@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/package_model.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor de contexto global
 import '../admin/register_package_view.dart';
 
 class PackagesView extends StatefulWidget {
@@ -25,17 +26,21 @@ class _PackagesViewState extends State<PackagesView> {
     final user = supabase.auth.currentUser;
     if (user == null) return [];
 
+    // Verificamos si el usuario es admin/superadmin real
     final profile = await supabase
         .from('profiles')
-        .select('building_id, unit_id, role')
+        .select('role')
         .eq('id', user.id)
-        .single();
+        .maybeSingle();
 
-    final buildingId = profile['building_id'];
-    final unitId = profile['unit_id'];
-    final role = profile['role'] ?? 'resident';
+    final userRole = profile?['role'];
+    _isAdmin = (userRole == 'admin' || userRole == 'superadmin');
 
-    _isAdmin = (role == 'admin');
+    // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
+    final contextData = await BuildingContext.instance.resolveResidentContext();
+    final buildingId = contextData['building_id'];
+    final unitId = contextData['unit_id'];
+    final isPreview = contextData['is_preview'] == 'true';
 
     if (buildingId == null) return [];
 
@@ -45,8 +50,8 @@ class _PackagesViewState extends State<PackagesView> {
         .select('*, units(tower, unit_number)')
         .eq('building_id', buildingId);
 
-    // Si es residente, filtramos solo los paquetes de su apartamento
-    if (!_isAdmin && unitId != null) {
+    // Si es un residente real o el superadmin está en Modo Vista Previa, filtramos solo su apartamento
+    if (!(_isAdmin && !isPreview) && unitId != null) {
       query = query.eq('unit_id', unitId);
     }
 
@@ -71,6 +76,7 @@ class _PackagesViewState extends State<PackagesView> {
         const SnackBar(content: Text('Paquete marcado como entregado'), backgroundColor: Colors.green),
       );
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Error al actualizar: $e'), backgroundColor: Colors.red),
       );
@@ -88,11 +94,12 @@ class _PackagesViewState extends State<PackagesView> {
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
+            tooltip: 'Actualizar paquetes',
             onPressed: () => setState(() => _packagesFuture = _fetchPackages()),
           ),
         ],
       ),
-      // Si es admin, mostramos botón flotante para registrar nueva encomienda
+      // Si es admin real (y no está en modo vista previa), mostramos botón para registrar nueva encomienda
       floatingActionButton: _isAdmin
           ? FloatingActionButton.extended(
               backgroundColor: Colors.indigo.shade800,

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/unit_model.dart';
-import '../../widgets/status_badge.dart'; // Ahora sí lo usamos
+import '../../widgets/status_badge.dart';
+import '../../core/utils/building_context.dart';
+import '../dashboard/resident_dashboard_view.dart'; // 👈 Importamos el Dashboard de Residente
 
 class UnitsManagementView extends StatefulWidget {
   const UnitsManagementView({super.key});
@@ -18,23 +20,27 @@ class _UnitsManagementViewState extends State<UnitsManagementView> {
   void initState() {
     super.initState();
     _unitsFuture = _fetchUnits();
+    
+    // Escuchamos si el superadmin cambia de edificio arriba para recargar automáticamente
+    BuildingContext.instance.addListener(_onBuildingChanged);
+  }
+
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onBuildingChanged);
+    super.dispose();
+  }
+
+  void _onBuildingChanged() {
+    if (mounted) {
+      _refreshUnits();
+    }
   }
 
   Future<List<UnitModel>> _fetchUnits() async {
-    final user = supabase.auth.currentUser;
-    if (user == null) return [];
-
-    // 1. Obtenemos el building_id del administrador logueado
-    final profile = await supabase
-        .from('profiles')
-        .select('building_id')
-        .eq('id', user.id)
-        .single();
-
-    final buildingId = profile['building_id'];
+    final buildingId = BuildingContext.instance.selectedBuildingId;
     if (buildingId == null) return [];
 
-    // 2. Consultamos todas las unidades de ese edificio
     final response = await supabase
         .from('units')
         .select()
@@ -42,7 +48,6 @@ class _UnitsManagementViewState extends State<UnitsManagementView> {
         .order('tower', ascending: true)
         .order('unit_number', ascending: true);
 
-    // 3. Mapeamos la respuesta asegurando compatibilidad con tu UnitModel
     return (response as List).map((json) {
       return UnitModel(
         id: json['id'],
@@ -61,6 +66,31 @@ class _UnitsManagementViewState extends State<UnitsManagementView> {
     setState(() {
       _unitsFuture = _fetchUnits();
     });
+  }
+
+  /// Activa el Modo Vista Previa para auditar la app como el residente de esta unidad
+  void _openResidentPreview(UnitModel unit) {
+    final unitLabel = (unit.towerName.isNotEmpty && unit.towerName != 'Única')
+        ? '${unit.towerName} - ${unit.unitNumber}'
+        : unit.unitNumber;
+
+    // 1. Guardamos la unidad seleccionada en el contexto global
+    BuildingContext.instance.startResidentPreview(
+      unitId: unit.id.toString(),
+      unitLabel: unitLabel,
+    );
+
+    // 2. Navegamos al panel del residente (mostrará el banner ámbar de auditoría)
+    final previewEmail = unit.ownerEmail.isNotEmpty
+        ? '${unit.ownerEmail} (Vista Previa)'
+        : 'Superadmin (Modo Auditoría)';
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => ResidentDashboardView(userEmail: previewEmail),
+      ),
+    );
   }
 
   @override
@@ -141,10 +171,23 @@ class _UnitsManagementViewState extends State<UnitsManagementView> {
                     subtitle: Text(
                       '${unit.ownerName} • Alícuota: $percentage%',
                     ),
-                    // Usamos tu StatusBadge reutilizable en lugar de un Chip estático
-                    trailing: StatusBadge(status: unit.status),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        StatusBadge(status: unit.status),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(
+                            Icons.visibility_rounded,
+                            color: Colors.indigo,
+                          ),
+                          tooltip: 'Ver como este residente',
+                          onPressed: () => _openResidentPreview(unit),
+                        ),
+                      ],
+                    ),
                     onTap: () {
-                      // Aquí luego podemos abrir un modal para asignar/editar propietario
+                      // Modal para asignar/editar propietario próximamente
                     },
                   ),
                 );

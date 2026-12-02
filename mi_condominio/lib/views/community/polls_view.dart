@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/poll_model.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor de contexto global
 
 class PollsView extends StatefulWidget {
   const PollsView({super.key});
@@ -20,17 +21,11 @@ class _PollsViewState extends State<PollsView> {
   }
 
   Future<List<Map<String, dynamic>>> _fetchPollsAndVotes() async {
-    final user = supabase.auth.currentUser;
-    if (user == null) return [];
+    // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
+    final contextData = await BuildingContext.instance.resolveResidentContext();
+    final buildingId = contextData['building_id'];
+    final unitId = contextData['unit_id'];
 
-    final profile = await supabase
-        .from('profiles')
-        .select('building_id, unit_id')
-        .eq('id', user.id)
-        .single();
-
-    final buildingId = profile['building_id'];
-    final unitId = profile['unit_id'];
     if (buildingId == null) return [];
 
     // 1. Obtener encuestas del edificio
@@ -40,19 +35,23 @@ class _PollsViewState extends State<PollsView> {
         .eq('building_id', buildingId)
         .order('created_at', ascending: false);
 
-    // 2. Obtener votos emitidos por este edificio para calcular totales y ver si el usuario ya votó
+    final pollsList = pollsResponse as List;
+    if (pollsList.isEmpty) return [];
+
+    // 2. Obtener votos emitidos por este edificio para calcular totales y ver si la unidad ya votó
     final votesResponse = await supabase
         .from('poll_votes')
         .select()
-        .inFilter('poll_id', (pollsResponse as List).map((p) => p['id']).toList());
+        .inFilter('poll_id', pollsList.map((p) => p['id']).toList());
 
+    final votesList = votesResponse as List;
     List<Map<String, dynamic>> combinedList = [];
 
-    for (var pollJson in pollsResponse) {
+    for (var pollJson in pollsList) {
       final poll = PollModel.fromJson(pollJson);
-      final pollVotes = (votesResponse as List).where((v) => v['poll_id'] == poll.id).toList();
+      final pollVotes = votesList.where((v) => v['poll_id'] == poll.id).toList();
       
-      // Verificar si la unidad actual ya votó en esta encuesta
+      // Verificar si la unidad actual (o en modo preview) ya votó en esta encuesta
       final userVoteRecord = pollVotes.firstWhere(
         (v) => v['unit_id'] == unitId,
         orElse: () => {},
@@ -84,13 +83,10 @@ class _PollsViewState extends State<PollsView> {
       final user = supabase.auth.currentUser;
       if (user == null) return;
 
-      final profile = await supabase
-          .from('profiles')
-          .select('unit_id')
-          .eq('id', user.id)
-          .single();
+      // Obtenemos el contexto unificado para garantizar que vota la unidad activa (residente o preview)
+      final contextData = await BuildingContext.instance.resolveResidentContext();
+      final unitId = contextData['unit_id'];
 
-      final unitId = profile['unit_id'];
       if (unitId == null) {
         throw 'Tu cuenta no tiene una unidad (apartamento) asociada para emitir voto.';
       }
@@ -255,7 +251,7 @@ class _PollsViewState extends State<PollsView> {
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                   side: BorderSide(color: Colors.indigo.shade300),
                                 ),
-                                onPressed: () => _castVote(poll.id, opt),
+                                onPressed: poll.isActive ? () => _castVote(poll.id, opt) : null,
                                 child: Text(opt, style: TextStyle(color: Colors.indigo.shade900, fontWeight: FontWeight.bold)),
                               ),
                             ),

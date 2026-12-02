@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../../models/receipt_model.dart'; // 👈 Importamos tu modelo de recibo
+import '../../models/receipt_model.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/status_badge.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos el contexto unificado
 import 'payment_report_view.dart';
 
 class ReceiptsListView extends StatefulWidget {
@@ -23,21 +24,17 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
   }
 
   Future<List<ReceiptModel>> _fetchMyReceipts() async {
-    final user = supabase.auth.currentUser;
-    if (user == null) return [];
+    // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
+    final contextData = await BuildingContext.instance.resolveResidentContext();
+    final buildingId = contextData['building_id'];
+    final unitId = contextData['unit_id'];
 
-    final profile = await supabase
-        .from('profiles')
-        .select('unit_id')
-        .eq('id', user.id)
-        .single();
-
-    final unitId = profile['unit_id'];
-    if (unitId == null) return [];
+    if (buildingId == null || unitId == null) return [];
 
     final response = await supabase
         .from('receipts')
         .select()
+        .eq('building_id', buildingId)
         .eq('unit_id', unitId)
         .order('due_date', ascending: false);
 
@@ -74,6 +71,7 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
+            tooltip: 'Actualizar recibos',
             onPressed: _refreshReceipts,
           ),
         ],
@@ -122,7 +120,7 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
                         itemCount: receipts.length,
                         itemBuilder: (context, index) {
                           final receipt = receipts[index];
-                          final status = receipt.status; // Usando propiedad del modelo
+                          final status = receipt.status;
 
                           return Card(
                             elevation: 1,
@@ -146,7 +144,7 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
                                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                               ),
                               subtitle: Text(
-                                'Vence: ${receipt.dueDate}\nMonto: \$${receipt.amount}',
+                                'Vence: ${receipt.dueDate}\nMonto: \$${receipt.amount.toStringAsFixed(2)}',
                               ),
                               isThreeLine: true,
                               trailing: StatusBadge(status: _mapStatusLabel(status)),

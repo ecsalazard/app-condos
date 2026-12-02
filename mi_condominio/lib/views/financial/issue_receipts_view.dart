@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/unit_model.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 
 class IssueReceiptsView extends StatefulWidget {
   const IssueReceiptsView({super.key});
@@ -27,25 +28,40 @@ class _IssueReceiptsViewState extends State<IssueReceiptsView> {
   void initState() {
     super.initState();
     _fetchUnitsFromSupabase();
+
+    // Escuchamos si el superadmin cambia de edificio arriba para recargar automáticamente
+    BuildingContext.instance.addListener(_onBuildingChanged);
   }
 
-  // 1. Consultar las unidades reales desde Supabase
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onBuildingChanged);
+    _periodController.dispose();
+    _totalExpenseController.dispose();
+    _dueDateController.dispose();
+    super.dispose();
+  }
+
+  void _onBuildingChanged() {
+    if (mounted) {
+      setState(() => _isLoadingUnits = true);
+      _fetchUnitsFromSupabase();
+    }
+  }
+
+  // 1. Consultar las unidades reales desde Supabase usando el contexto global
   Future<void> _fetchUnitsFromSupabase() async {
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) return;
+      final buildingId = BuildingContext.instance.selectedBuildingId;
+      if (buildingId == null) {
+        setState(() {
+          _units = [];
+          _isLoadingUnits = false;
+        });
+        return;
+      }
 
-      // Obtenemos el building_id del admin logueado
-      final profile = await supabase
-          .from('profiles')
-          .select('building_id')
-          .eq('id', user.id)
-          .single();
-
-      final buildingId = profile['building_id'];
-      if (buildingId == null) return;
-
-      // Consultamos las unidades de este edificio
+      // Consultamos las unidades de este edificio específico
       final response = await supabase
           .from('units')
           .select()
@@ -57,7 +73,6 @@ class _IssueReceiptsViewState extends State<IssueReceiptsView> {
 
       setState(() {
         _units = (response as List).map((json) {
-          // Mapeamos los campos de la BD de Supabase a tu UnitModel existente
           return UnitModel(
             id: json['id'],
             towerName: json['tower'] ?? 'Única',
@@ -81,37 +96,21 @@ class _IssueReceiptsViewState extends State<IssueReceiptsView> {
     }
   }
 
-  @override
-  void dispose() {
-    _periodController.dispose();
-    _totalExpenseController.dispose();
-    _dueDateController.dispose();
-    super.dispose();
-  }
-
-  // 2. Generar e insertar los recibos masivamente en la base de datos de Supabase
+  // 2. Generar e insertar los recibos masivamente usando el buildingId activo
   Future<void> _generateReceipts() async {
     if (_formKey.currentState!.validate()) {
       setState(() => _isGenerating = true);
 
       try {
-        final user = supabase.auth.currentUser;
-        if (user == null) throw 'No hay sesión activa';
+        final buildingId = BuildingContext.instance.selectedBuildingId;
+        if (buildingId == null) throw 'No hay un edificio seleccionado';
 
-        final profile = await supabase
-            .from('profiles')
-            .select('building_id')
-            .eq('id', user.id)
-            .single();
-
-        final buildingId = profile['building_id'];
         final period = _periodController.text.trim();
         final dueDate = _dueDateController.text.trim();
 
         List<Map<String, dynamic>> receiptsToInsert = [];
 
         for (var unit in _units) {
-          // Calculamos la cuota individual basada en tu UnitModel
           double unitQuota = _totalMonthlyExpense * unit.participationCoefficient;
 
           receiptsToInsert.add({
@@ -171,7 +170,6 @@ class _IssueReceiptsViewState extends State<IssueReceiptsView> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // Tarjeta de Configuración del Mes
                         Card(
                           elevation: 2,
                           shape: RoundedRectangleBorder(
@@ -259,8 +257,6 @@ class _IssueReceiptsViewState extends State<IssueReceiptsView> {
                           ),
                         ),
                         const SizedBox(height: 20),
-
-                        // Título de Vista Previa
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
@@ -278,8 +274,6 @@ class _IssueReceiptsViewState extends State<IssueReceiptsView> {
                           ],
                         ),
                         const SizedBox(height: 8),
-
-                        // Lista dinámica que calcula cada cuota en tiempo real usando UnitModel
                         Expanded(
                           child: _units.isEmpty
                               ? const Center(
@@ -329,8 +323,6 @@ class _IssueReceiptsViewState extends State<IssueReceiptsView> {
                                 ),
                         ),
                         const SizedBox(height: 16),
-
-                        // Botón para Emitir los Recibos
                         CustomButton(
                            text: 'Emitir y Publicar Recibos del Mes',
                            icon: Icons.send_rounded,

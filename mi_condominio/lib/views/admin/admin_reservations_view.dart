@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/reservation_model.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 
 class AdminReservationsView extends StatefulWidget {
   const AdminReservationsView({super.key});
@@ -17,22 +18,31 @@ class _AdminReservationsViewState extends State<AdminReservationsView> {
   void initState() {
     super.initState();
     _reservationsFuture = _fetchReservations();
+
+    // Escuchamos si el superadmin cambia de edificio arriba para recargar automáticamente
+    BuildingContext.instance.addListener(_onBuildingChanged);
+  }
+
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onBuildingChanged);
+    super.dispose();
+  }
+
+  void _onBuildingChanged() {
+    if (mounted) {
+      setState(() {
+        _reservationsFuture = _fetchReservations();
+      });
+    }
   }
 
   Future<List<ReservationModel>> _fetchReservations() async {
-    final user = supabase.auth.currentUser;
-    if (user == null) return [];
-
-    final profile = await supabase
-        .from('profiles')
-        .select('building_id')
-        .eq('id', user.id)
-        .single();
-
-    final buildingId = profile['building_id'];
+    // 1. Obtenemos el building_id activo directamente del contexto global
+    final buildingId = BuildingContext.instance.selectedBuildingId;
     if (buildingId == null) return [];
 
-    // Consultamos la tabla de reservas de este edificio
+    // 2. Consultamos la tabla de reservas de este edificio específico
     final response = await supabase
         .from('reservations')
         .select()
@@ -59,6 +69,7 @@ class _AdminReservationsViewState extends State<AdminReservationsView> {
         SnackBar(content: Text('Reserva actualizada a: $newStatus')),
       );
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Error al actualizar: $e'), backgroundColor: Colors.red),
       );
@@ -105,7 +116,7 @@ class _AdminReservationsViewState extends State<AdminReservationsView> {
 
           if (reservations.isEmpty) {
             return const Center(
-              child: Text('No hay solicitudes de reserva registradas.'),
+              child: Text('No hay solicitudes de reserva registradas en este edificio.'),
             );
           }
 
@@ -129,7 +140,7 @@ class _AdminReservationsViewState extends State<AdminReservationsView> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            r.spaceName, // Muestra el nombre del área de tu modelo
+                            r.spaceName,
                             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                           ),
                           Container(

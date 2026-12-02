@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
-import '../../models/receipt_model.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../models/payment_model.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos el gestor global de edificios
 
 class AdminLedgerView extends StatefulWidget {
   const AdminLedgerView({super.key});
@@ -10,73 +12,119 @@ class AdminLedgerView extends StatefulWidget {
 }
 
 class _AdminLedgerViewState extends State<AdminLedgerView> {
-  // Lista temporal simulando pagos que los residentes han reportado y esperan aprobación
-  final List<ReceiptModel> _pendingVerificationReceipts = [
-    ReceiptModel(
-      id: 'rec_101',
-      unitNumber: 'Torre A - 402',
-      period: 'Mayo 2026',
-      amount: 85.50,
-      status: 'En Verificación',
-      dueDate: '2026-05-30',
-      paymentReference: 'ZELLE-984723',
-      paymentDate: '2026-05-18',
-      paymentProofUrl: 'comprobante_402.jpg',
-    ),
-    ReceiptModel(
-      id: 'rec_102',
-      unitNumber: 'Torre B - 103',
-      period: 'Mayo 2026',
-      amount: 110.00,
-      status: 'En Verificación',
-      dueDate: '2026-05-30',
-      paymentReference: 'TRANSF-445566',
-      paymentDate: '2026-05-17',
-      paymentProofUrl: 'comprobante_103.pdf',
-    ),
-  ];
+  final supabase = Supabase.instance.client;
+  late Future<List<PaymentModel>> _ledgerFuture;
+  bool _isProcessing = false;
 
-  void _approvePayment(ReceiptModel receipt) {
-    setState(() {
-      _pendingVerificationReceipts.removeWhere((r) => r.id == receipt.id);
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Pago de la unidad ${receipt.unitNumber} (${receipt.period}) APROBADO con éxito.'),
-        backgroundColor: Colors.green,
-      ),
-    );
+  @override
+  void initState() {
+    super.initState();
+    _ledgerFuture = _fetchLedgerPayments();
+
+    // Escuchamos cambios en el selector global de edificios
+    BuildingContext.instance.addListener(_onBuildingChanged);
   }
 
-  void _rejectPayment(ReceiptModel receipt) {
-    // Aquí podrías abrir un diálogo para pedir el motivo del rechazo
-    setState(() {
-      _pendingVerificationReceipts.removeWhere((r) => r.id == receipt.id);
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Pago de la unidad ${receipt.unitNumber} RECHAZADO. Se notificó al residente.'),
-        backgroundColor: Colors.red,
-      ),
-    );
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onBuildingChanged);
+    super.dispose();
   }
 
-  void _showProofDetails(ReceiptModel receipt) {
+  void _onBuildingChanged() {
+    if (mounted) {
+      _refreshLedger();
+    }
+  }
+
+  // Consulta real de pagos en revisión desde Supabase filtrando por edificio activo
+  Future<List<PaymentModel>> _fetchLedgerPayments() async {
+    final buildingId = BuildingContext.instance.selectedBuildingId;
+    if (buildingId == null) return [];
+
+    final response = await supabase
+        .from('payments')
+        .select('''
+          *,
+          units (tower, unit_number, owner_name),
+          receipts (period, amount)
+        ''')
+        .eq('building_id', buildingId)
+        .eq('status', 'under_review')
+        .order('created_at', ascending: true);
+
+    return (response as List).map((json) => PaymentModel.fromJson(json)).toList();
+  }
+
+  void _refreshLedger() {
+    setState(() {
+      _ledgerFuture = _fetchLedgerPayments();
+    });
+  }
+
+  Future<void> _processPayment({
+    required String paymentId,
+    required String receiptId,
+    required bool isApproved,
+  }) async {
+    setState(() => _isProcessing = true);
+
+    try {
+      // 1. Actualizamos el estado del pago
+      await supabase
+          .from('payments')
+          .update({'status': isApproved ? 'approved' : 'rejected'})
+          .eq('id', paymentId);
+
+      // 2. Actualizamos el recibo asociado
+      await supabase
+          .from('receipts')
+          .update({'status': isApproved ? 'paid' : 'pending'})
+          .eq('id', receiptId);
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isApproved
+                ? '¡Pago aprobado con éxito! Recibo marcado como pagado.'
+                : 'Pago rechazado. El recibo regresó a estado pendiente.',
+          ),
+          backgroundColor: isApproved ? Colors.green.shade700 : Colors.orange.shade800,
+        ),
+      );
+
+      _refreshLedger();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error al procesar el pago: $e'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isProcessing = false);
+    }
+  }
+
+  void _showProofDetails(PaymentModel payment) {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Comprobante - ${receipt.unitNumber}'),
+        title: Text('Comprobante - ${payment.tower} ${payment.unitNumber}'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Periodo: ${receipt.period}'),
+            Text('Periodo: ${payment.receiptPeriod}'),
             const SizedBox(height: 8),
-            Text('Referencia: ${receipt.paymentReference}'),
+            Text('Referencia: ${payment.referenceNumber}'),
             const SizedBox(height: 8),
-            Text('Monto reportado: \$${receipt.amount.toStringAsFixed(2)} USD'),
+            Text('Monto reportado: \$${payment.amount.toStringAsFixed(2)} USD'),
             const SizedBox(height: 8),
-            Text('Fecha de pago: ${receipt.paymentDate}'),
+            Text('Fecha de pago: ${payment.paymentDate}'),
             const SizedBox(height: 16),
             Container(
               height: 180,
@@ -108,7 +156,11 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
             style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
             onPressed: () {
               Navigator.pop(context);
-              _approvePayment(receipt);
+              _processPayment(
+                paymentId: payment.id,
+                receiptId: payment.receiptId,
+                isApproved: true,
+              );
             },
             icon: const Icon(Icons.check),
             label: const Text('Aprobar'),
@@ -126,26 +178,52 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
         title: const Text('Conciliación y Verificación de Pagos'),
         backgroundColor: Colors.indigo.shade900,
         foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Actualizar lista',
+            onPressed: _refreshLedger,
+          ),
+        ],
       ),
-      body: _pendingVerificationReceipts.isEmpty
-          ? Center(
+      body: FutureBuilder<List<PaymentModel>>(
+        future: _ledgerFuture,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+
+          if (snapshot.hasError) {
+            return Center(
+              child: Text('Error al cargar pagos pendientes: ${snapshot.error}'),
+            );
+          }
+
+          final payments = snapshot.data ?? [];
+
+          if (payments.isEmpty) {
+            return Center(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Icon(Icons.task_alt, size: 64, color: Colors.green[400]),
                   const SizedBox(height: 16),
                   const Text(
-                    '¡No hay pagos pendientes por verificar!',
+                    '¡No hay pagos pendientes por verificar en este edificio!',
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
                   ),
                 ],
               ),
-            )
-          : ListView.builder(
+            );
+          }
+
+          return RefreshIndicator(
+            onRefresh: () async => _refreshLedger(),
+            child: ListView.builder(
               padding: const EdgeInsets.all(16.0),
-              itemCount: _pendingVerificationReceipts.length,
+              itemCount: payments.length,
               itemBuilder: (context, index) {
-                final receipt = _pendingVerificationReceipts[index];
+                final payment = payments[index];
                 return Card(
                   elevation: 2,
                   margin: const EdgeInsets.only(bottom: 16),
@@ -159,7 +237,7 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              receipt.unitNumber,
+                              '${payment.tower} - ${payment.unitNumber}',
                               style: const TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.bold,
@@ -180,13 +258,15 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                             ),
                           ],
                         ),
+                        const SizedBox(height: 4),
+                        Text('Propietario: ${payment.ownerName}', style: TextStyle(color: Colors.grey[700], fontSize: 13)),
                         const Divider(height: 24),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text('Periodo: ${receipt.period}', style: const TextStyle(fontWeight: FontWeight.w500)),
+                            Text('Periodo: ${payment.receiptPeriod}', style: const TextStyle(fontWeight: FontWeight.w500)),
                             Text(
-                              '\$${receipt.amount.toStringAsFixed(2)} USD',
+                              '\$${payment.amount.toStringAsFixed(2)} USD',
                               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                             ),
                           ],
@@ -195,8 +275,8 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text('Referencia: ${receipt.paymentReference}', style: TextStyle(color: Colors.grey[700])),
-                            Text('Fecha: ${receipt.paymentDate}', style: TextStyle(color: Colors.grey[700], fontSize: 12)),
+                            Text('Referencia: ${payment.referenceNumber}', style: TextStyle(color: Colors.grey[700])),
+                            Text('Fecha: ${payment.paymentDate}', style: TextStyle(color: Colors.grey[700], fontSize: 12)),
                           ],
                         ),
                         const SizedBox(height: 16),
@@ -204,7 +284,7 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                           children: [
                             Expanded(
                               child: OutlinedButton.icon(
-                                onPressed: () => _showProofDetails(receipt),
+                                onPressed: () => _showProofDetails(payment),
                                 icon: const Icon(Icons.receipt_long, size: 16),
                                 label: const Text('Ver Comprobante'),
                                 style: OutlinedButton.styleFrom(
@@ -214,7 +294,13 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                             ),
                             const SizedBox(width: 8),
                             IconButton(
-                              onPressed: () => _rejectPayment(receipt),
+                              onPressed: _isProcessing
+                                  ? null
+                                  : () => _processPayment(
+                                        paymentId: payment.id,
+                                        receiptId: payment.receiptId,
+                                        isApproved: false,
+                                      ),
                               icon: const Icon(Icons.close, color: Colors.red),
                               tooltip: 'Rechazar pago',
                             ),
@@ -224,7 +310,12 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                                 text: 'Aprobar',
                                 icon: Icons.check,
                                 backgroundColor: Colors.green,
-                                onPressed: () => _approvePayment(receipt),
+                                isLoading: _isProcessing,
+                                onPressed: () => _processPayment(
+                                  paymentId: payment.id,
+                                  receiptId: payment.receiptId,
+                                  isApproved: true,
+                                ),
                               ),
                             ),
                           ],
@@ -235,6 +326,9 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                 );
               },
             ),
+          );
+        },
+      ),
     );
   }
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor de contexto global
 
 class CreateAuthorizationView extends StatefulWidget {
   const CreateAuthorizationView({super.key});
@@ -36,24 +37,16 @@ class _CreateAuthorizationViewState extends State<CreateAuthorizationView> {
     setState(() => _isLoading = true);
 
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) throw 'No hay sesión activa.';
-
-      // Obtener el building_id y unit_id del usuario logueado
-      final profile = await supabase
-          .from('profiles')
-          .select('building_id, unit_id')
-          .eq('id', user.id)
-          .single();
-
-      final buildingId = profile['building_id'];
-      final unitId = profile['unit_id'];
+      // 1. Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
+      final contextData = await BuildingContext.instance.resolveResidentContext();
+      final buildingId = contextData['building_id'];
+      final unitId = contextData['unit_id'];
 
       if (buildingId == null || unitId == null) {
         throw 'Tu usuario no tiene un apartamento o edificio asociado.';
       }
 
-      // Insertar autorización en Supabase
+      // 2. Insertar autorización en Supabase vinculada al edificio y unidad resueltos
       await supabase.from('visitor_logs').insert({
         'building_id': buildingId,
         'unit_id': unitId,

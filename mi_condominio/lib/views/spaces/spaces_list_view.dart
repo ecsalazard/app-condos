@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/reservation_model.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor de contexto global
 import 'booking_form_view.dart'; 
 import '../../widgets/status_badge.dart'; 
-
-
 
 class SpacesListView extends StatefulWidget {
   final String unitNumber;
@@ -20,33 +20,35 @@ class SpacesListView extends StatefulWidget {
 }
 
 class _SpacesListViewState extends State<SpacesListView> {
-  // Lista simulada de reservas existentes de la unidad
-  final List<ReservationModel> _reservations = [
-    ReservationModel(
-      id: 'res_01',
-      spaceName: 'Salón de Fiestas',
-      unitNumber: 'Torre A - 402',
-      reservedBy: 'Residente',
-      date: '2026-12-12',
-      timeSlot: '2:00 PM - 10:00 PM',
-      status: 'Aprobada',
-      fee: 50.00,
-    ),
-    ReservationModel(
-      id: 'res_02',
-      spaceName: 'Área de Parrillera',
-      unitNumber: 'Torre A - 402',
-      reservedBy: 'Residente',
-      date: '2026-11-28',
-      timeSlot: '12:00 PM - 6:00 PM',
-      status: 'Pendiente',
-      fee: 20.00,
-    ),
-  ];
+  final supabase = Supabase.instance.client;
+  late Future<List<ReservationModel>> _reservationsFuture;
 
-  // 👇 Reemplaza el método antiguo por este:
+  @override
+  void initState() {
+    super.initState();
+    _reservationsFuture = _fetchReservations();
+  }
+
+  Future<List<ReservationModel>> _fetchReservations() async {
+    // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
+    final contextData = await BuildingContext.instance.resolveResidentContext();
+    final buildingId = contextData['building_id'];
+    final unitId = contextData['unit_id'];
+
+    if (buildingId == null || unitId == null) return [];
+
+    final response = await supabase
+        .from('reservations')
+        .select()
+        .eq('building_id', buildingId)
+        .eq('unit_id', unitId)
+        .order('date', ascending: false);
+
+    return (response as List).map((json) => ReservationModel.fromJson(json)).toList();
+  }
+
   void _openBookingForm() async {
-    final ReservationModel? newReservation = await Navigator.push(
+    final bool? created = await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => BookingFormView(
@@ -56,40 +58,34 @@ class _SpacesListViewState extends State<SpacesListView> {
       ),
     );
 
-    // Si el usuario completó la reserva y regresó el objeto, lo agregamos a la lista
-    if (newReservation != null) {
+    // Si se creó con éxito, recargamos la lista desde Supabase
+    if (created == true) {
       setState(() {
-        _reservations.insert(0, newReservation);
+        _reservationsFuture = _fetchReservations();
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Solicitud de reserva enviada con éxito.'),
-          backgroundColor: Colors.green,
-        ),
-      );
     }
   }
 
-  void _cancelReservation(String id) {
-    setState(() {
-      final index = _reservations.indexWhere((r) => r.id == id);
-      if (index != -1) {
-        final old = _reservations[index];
-        _reservations[index] = ReservationModel(
-          id: old.id,
-          spaceName: old.spaceName,
-          unitNumber: old.unitNumber,
-          reservedBy: old.reservedBy,
-          date: old.date,
-          timeSlot: old.timeSlot,
-          status: 'Cancelada',
-          fee: old.fee,
-        );
-      }
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Reserva cancelada.')),
-    );
+  Future<void> _cancelReservation(String id) async {
+    try {
+      await supabase.from('reservations').update({
+        'status': 'Cancelada',
+      }).eq('id', id);
+
+      setState(() {
+        _reservationsFuture = _fetchReservations();
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Reserva cancelada con éxito.'), backgroundColor: Colors.orange),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al cancelar: $e'), backgroundColor: Colors.red),
+      );
+    }
   }
 
   @override
@@ -98,8 +94,15 @@ class _SpacesListViewState extends State<SpacesListView> {
       backgroundColor: Colors.grey[100],
       appBar: AppBar(
         title: const Text('Reserva de Áreas Comunes'),
-        backgroundColor: Colors.indigo,
+        backgroundColor: Colors.indigo.shade900,
         foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Actualizar reservas',
+            onPressed: () => setState(() => _reservationsFuture = _fetchReservations()),
+          ),
+        ],
       ),
       body: Padding(
         padding: const EdgeInsets.all(16.0),
@@ -137,107 +140,131 @@ class _SpacesListViewState extends State<SpacesListView> {
             ),
             const SizedBox(height: 12),
 
-            // Lista de reservas
+            // Lista de reservas con FutureBuilder conectado a Supabase
             Expanded(
-              child: _reservations.isEmpty
-                  ? Center(
-                      child: Text(
-                        'Aún no tienes reservas registradas.',
-                        style: TextStyle(color: Colors.grey[600], fontSize: 16),
-                      ),
-                    )
-                  : ListView.builder(
-                      itemCount: _reservations.length,
-                      itemBuilder: (context, index) {
-                        final res = _reservations[index];
-                        return Card(
-                          elevation: 2,
-                          margin: const EdgeInsets.only(bottom: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
+              child: FutureBuilder<List<ReservationModel>>(
+                future: _reservationsFuture,
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+
+                  if (snapshot.hasError) {
+                    return Center(child: Text('Error al cargar reservas: ${snapshot.error}'));
+                  }
+
+                  final reservations = snapshot.data ?? [];
+
+                  if (reservations.isEmpty) {
+                    return Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.event_busy_outlined, size: 64, color: Colors.grey[400]),
+                          const SizedBox(height: 16),
+                          Text(
+                            'Aún no tienes reservas registradas.',
+                            style: TextStyle(color: Colors.grey[600], fontSize: 16),
                           ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(16.0),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Icon(
-                                          _getSpaceIcon(res.spaceName),
-                                          color: Colors.indigo,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          res.spaceName,
-                                          style: const TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    StatusBadge(status: res.status),
-                                  ],
-                                ),
-                                const Divider(height: 24),
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text('Fecha: ${res.date}',
+                        ],
+                      ),
+                    );
+                  }
+
+                  return ListView.builder(
+                    itemCount: reservations.length,
+                    itemBuilder: (context, index) {
+                      final res = reservations[index];
+                      return Card(
+                        elevation: 2,
+                        margin: const EdgeInsets.only(bottom: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16.0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        _getSpaceIcon(res.spaceName),
+                                        color: Colors.indigo,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        res.spaceName,
                                         style: const TextStyle(
-                                            fontWeight: FontWeight.w500)),
-                                    Text(
-                                      res.fee > 0
-                                          ? 'Tarifa: \$${res.fee.toStringAsFixed(2)}'
-                                          : 'Sin costo',
-                                      style: TextStyle(
-                                        color: Colors.grey[700],
-                                        fontWeight: FontWeight.bold,
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.bold,
+                                        ),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  'Horario: ${res.timeSlot}',
-                                  style: TextStyle(
-                                      color: Colors.grey[600], fontSize: 13),
-                                ),
-                                if (res.status == 'Pendiente' ||
-                                    res.status == 'Aprobada') ...[
-                                  const SizedBox(height: 12),
-                                  Align(
-                                    alignment: Alignment.centerRight,
-                                    child: TextButton.icon(
-                                      onPressed: () =>
-                                          _cancelReservation(res.id),
-                                      icon: const Icon(Icons.cancel_outlined,
-                                          size: 16, color: Colors.red),
-                                      label: const Text(
-                                        'Cancelar Reserva',
-                                        style: TextStyle(color: Colors.red),
-                                      ),
+                                    ],
+                                  ),
+                                  StatusBadge(status: res.status),
+                                ],
+                              ),
+                              const Divider(height: 24),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text('Fecha: ${res.date}',
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w500)),
+                                  Text(
+                                    res.fee > 0
+                                        ? 'Tarifa: \$${res.fee.toStringAsFixed(2)}'
+                                        : 'Sin costo',
+                                    style: TextStyle(
+                                      color: Colors.grey[700],
+                                      fontWeight: FontWeight.bold,
                                     ),
                                   ),
                                 ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Horario: ${res.timeSlot}',
+                                style: TextStyle(
+                                    color: Colors.grey[600], fontSize: 13),
+                              ),
+                              if (res.status == 'Pendiente' ||
+                                  res.status == 'Aprobada') ...[
+                                const SizedBox(height: 12),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton.icon(
+                                    onPressed: () =>
+                                        _cancelReservation(res.id),
+                                    icon: const Icon(Icons.cancel_outlined,
+                                        size: 16, color: Colors.red),
+                                    label: const Text(
+                                      'Cancelar Reserva',
+                                      style: TextStyle(color: Colors.red),
+                                    ),
+                                  ),
+                                ),
                               ],
-                            ),
+                            ],
                           ),
-                        );
-                      },
-                    ),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
             ),
           ],
         ),
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openBookingForm, // 👈 Apunta al nuevo método
+        onPressed: _openBookingForm,
         backgroundColor: Colors.orange.shade800,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.event_available),
@@ -253,8 +280,3 @@ class _SpacesListViewState extends State<SpacesListView> {
     return Icons.place;
   }
 }
-
-
-
-
-

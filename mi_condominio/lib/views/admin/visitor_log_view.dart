@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/visitor_model.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 
 class VisitorLogView extends StatefulWidget {
   const VisitorLogView({super.key});
@@ -17,21 +18,31 @@ class _VisitorLogViewState extends State<VisitorLogView> {
   void initState() {
     super.initState();
     _visitorsFuture = _fetchVisitors();
+
+    // Escuchamos si el superadmin cambia de edificio arriba para recargar automáticamente
+    BuildingContext.instance.addListener(_onBuildingChanged);
+  }
+
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onBuildingChanged);
+    super.dispose();
+  }
+
+  void _onBuildingChanged() {
+    if (mounted) {
+      setState(() {
+        _visitorsFuture = _fetchVisitors();
+      });
+    }
   }
 
   Future<List<VisitorModel>> _fetchVisitors() async {
-    final user = supabase.auth.currentUser;
-    if (user == null) return [];
-
-    final profile = await supabase
-        .from('profiles')
-        .select('building_id')
-        .eq('id', user.id)
-        .single();
-
-    final buildingId = profile['building_id'];
+    // 1. Obtenemos el building_id activo directamente del contexto global
+    final buildingId = BuildingContext.instance.selectedBuildingId;
     if (buildingId == null) return [];
 
+    // 2. Consultamos la tabla de registros de visitas de este edificio
     final response = await supabase
         .from('visitor_logs')
         .select()
@@ -57,6 +68,7 @@ class _VisitorLogViewState extends State<VisitorLogView> {
         const SnackBar(content: Text('Estado de acceso actualizado con éxito')),
       );
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Error al actualizar: $e'), backgroundColor: Colors.red),
       );
@@ -87,7 +99,7 @@ class _VisitorLogViewState extends State<VisitorLogView> {
 
           if (visitors.isEmpty) {
             return const Center(
-              child: Text('No hay registros de visitas pendientes.'),
+              child: Text('No hay registros de visitas pendientes en este edificio.'),
             );
           }
 

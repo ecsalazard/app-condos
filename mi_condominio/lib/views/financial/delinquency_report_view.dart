@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 
 class DelinquencyReportView extends StatefulWidget {
   const DelinquencyReportView({super.key});
@@ -24,26 +25,42 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
   void initState() {
     super.initState();
     _fetchFinancialStats();
+
+    // Escuchamos si el superadmin cambia de edificio arriba para recargar automáticamente
+    BuildingContext.instance.addListener(_onBuildingChanged);
+  }
+
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onBuildingChanged);
+    super.dispose();
+  }
+
+  void _onBuildingChanged() {
+    if (mounted) {
+      _fetchFinancialStats();
+    }
   }
 
   Future<void> _fetchFinancialStats() async {
     setState(() => _isLoading = true);
 
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) return;
+      // 1. Obtenemos el building_id activo directamente del contexto global
+      final buildingId = BuildingContext.instance.selectedBuildingId;
+      if (buildingId == null) {
+        setState(() {
+          _totalCollected = 0.0;
+          _totalPending = 0.0;
+          _totalUnits = 0;
+          _delinquentUnitsCount = 0;
+          _delinquentUnitsList = [];
+          _isLoading = false;
+        });
+        return;
+      }
 
-      // Obtener el building_id del admin
-      final profile = await supabase
-          .from('profiles')
-          .select('building_id')
-          .eq('id', user.id)
-          .single();
-
-      final buildingId = profile['building_id'];
-      if (buildingId == null) return;
-
-      // 1. Obtener todas las unidades del edificio
+      // 2. Obtener todas las unidades de este edificio específico
       final unitsResponse = await supabase
           .from('units')
           .select()
@@ -52,7 +69,7 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
       final units = List<Map<String, dynamic>>.from(unitsResponse);
       _totalUnits = units.length;
 
-      // 2. Obtener recibos para calcular recaudación y morosidad
+      // 3. Obtener recibos para calcular recaudación y morosidad de este edificio
       final receiptsResponse = await supabase
           .from('receipts')
           .select()
@@ -86,6 +103,8 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
         }
       }
 
+      if (!mounted) return;
+
       setState(() {
         _totalCollected = collected;
         _totalPending = pending;
@@ -94,8 +113,8 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
         _isLoading = false;
       });
     } catch (e) {
-      setState(() => _isLoading = false);
       if (!mounted) return;
+      setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Error al cargar estadísticas: $e'), backgroundColor: Colors.red),
       );
@@ -196,7 +215,7 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
                                     Icon(Icons.check_circle_outline, size: 48, color: Colors.green),
                                     SizedBox(height: 12),
                                     Text(
-                                      '¡Excelente noticia! No hay unidades morosas registradas.',
+                                      '¡Excelente noticia! No hay unidades morosas registradas en este edificio.',
                                       textAlign: TextAlign.center,
                                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
                                     ),

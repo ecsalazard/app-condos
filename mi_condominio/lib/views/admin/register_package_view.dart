@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 
 class RegisterPackageView extends StatefulWidget {
   const RegisterPackageView({super.key});
@@ -16,7 +17,6 @@ class _RegisterPackageViewState extends State<RegisterPackageView> {
 
   String _selectedCourier = 'Zoom';
   String? _selectedUnitId;
-  // 👈 Corrección clave aquí:
   List<Map<String, dynamic>> _units = [];
 
   bool _isLoadingUnits = true;
@@ -37,38 +37,59 @@ class _RegisterPackageViewState extends State<RegisterPackageView> {
   void initState() {
     super.initState();
     _loadUnits();
+
+    // Escuchamos cambios de edificio en el contexto global
+    BuildingContext.instance.addListener(_onBuildingChanged);
+  }
+
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onBuildingChanged);
+    _trackingController.dispose();
+    _descriptionController.dispose();
+    super.dispose();
+  }
+
+  void _onBuildingChanged() {
+    if (mounted) {
+      setState(() {
+        _isLoadingUnits = true;
+        _selectedUnitId = null;
+      });
+      _loadUnits();
+    }
   }
 
   Future<void> _loadUnits() async {
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) return;
+      // 1. Obtenemos el building_id activo del contexto global
+      final buildingId = BuildingContext.instance.selectedBuildingId;
+      if (buildingId == null) {
+        setState(() => _isLoadingUnits = false);
+        return;
+      }
 
-      final profile = await supabase
-          .from('profiles')
-          .select('building_id')
-          .eq('id', user.id)
-          .single();
-
-      final buildingId = profile['building_id'];
-      if (buildingId == null) return;
-
+      // 2. Consultamos las unidades de este edificio
       final response = await supabase
           .from('units')
           .select('id, tower, unit_number')
           .eq('building_id', buildingId)
           .order('unit_number', ascending: true);
 
+      if (!mounted) return;
+
       setState(() {
         _units = List<Map<String, dynamic>>.from(response);
         if (_units.isNotEmpty) {
           _selectedUnitId = _units.first['id'];
+        } else {
+          _selectedUnitId = null;
         }
         _isLoadingUnits = false;
       });
     } catch (e) {
-      setState(() => _isLoadingUnits = false);
       if (!mounted) return;
+      setState(() => _isLoadingUnits = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Error al cargar apartamentos: $e'), backgroundColor: Colors.red),
       );
@@ -81,17 +102,11 @@ class _RegisterPackageViewState extends State<RegisterPackageView> {
     setState(() => _isSaving = true);
 
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) throw 'No hay sesión activa.';
-
-      final profile = await supabase
-          .from('profiles')
-          .select('building_id')
-          .eq('id', user.id)
-          .single();
+      final buildingId = BuildingContext.instance.selectedBuildingId;
+      if (buildingId == null) throw 'No hay un edificio seleccionado.';
 
       await supabase.from('packages').insert({
-        'building_id': profile['building_id'],
+        'building_id': buildingId,
         'unit_id': _selectedUnitId,
         'courier': _selectedCourier,
         'tracking_code': _trackingController.text.trim().isEmpty ? null : _trackingController.text.trim(),
@@ -117,13 +132,6 @@ class _RegisterPackageViewState extends State<RegisterPackageView> {
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
-  }
-
-  @override
-  void dispose() {
-    _trackingController.dispose();
-    _descriptionController.dispose();
-    super.dispose();
   }
 
   @override
@@ -162,31 +170,45 @@ class _RegisterPackageViewState extends State<RegisterPackageView> {
                             const SizedBox(height: 24),
 
                             // Selector de Apartamento Destinatario
-                            DropdownButtonFormField<String>(
-                              initialValue: _selectedUnitId,
-                              decoration: InputDecoration(
-                                labelText: 'Apartamento Destinatario *',
-                                prefixIcon: const Icon(Icons.door_front_door_outlined),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                              ),
-                              items: _units.map((unit) {
-                                final tower = unit['tower'] ?? '';
-                                final label = tower.isNotEmpty && tower != 'Única'
-                                    ? '$tower - ${unit['unit_number']}'
-                                    : '${unit['unit_number']}';
-                                return DropdownMenuItem<String>(
-                                  value: unit['id'],
-                                  child: Text(label),
-                                );
-                              }).toList(),
-                              onChanged: (val) => setState(() => _selectedUnitId = val),
-                              validator: (v) => v == null ? 'Selecciona un apartamento' : null,
-                            ),
+                            _units.isEmpty
+                                ? Container(
+                                    padding: const EdgeInsets.all(16),
+                                    decoration: BoxDecoration(
+                                      color: Colors.amber.shade50,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: Colors.amber.shade200),
+                                    ),
+                                    child: Text(
+                                      'No hay unidades registradas en este edificio.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(color: Colors.amber.shade800, fontWeight: FontWeight.w500),
+                                    ),
+                                  )
+                                : DropdownButtonFormField<String>(
+                                    value: _selectedUnitId,
+                                    decoration: InputDecoration(
+                                      labelText: 'Apartamento Destinatario *',
+                                      prefixIcon: const Icon(Icons.door_front_door_outlined),
+                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                    ),
+                                    items: _units.map((unit) {
+                                      final tower = unit['tower'] ?? '';
+                                      final label = tower.isNotEmpty && tower != 'Única'
+                                          ? '$tower - ${unit['unit_number']}'
+                                          : '${unit['unit_number']}';
+                                      return DropdownMenuItem<String>(
+                                        value: unit['id'],
+                                        child: Text(label),
+                                      );
+                                    }).toList(),
+                                    onChanged: (val) => setState(() => _selectedUnitId = val),
+                                    validator: (v) => v == null ? 'Selecciona un apartamento' : null,
+                                  ),
                             const SizedBox(height: 16),
 
                             // Empresa de Envío / Courier
                             DropdownButtonFormField<String>(
-                              initialValue: _selectedCourier,
+                              value: _selectedCourier,
                               decoration: InputDecoration(
                                 labelText: 'Empresa de Envío / Courier *',
                                 prefixIcon: const Icon(Icons.local_shipping_outlined),
@@ -228,10 +250,10 @@ class _RegisterPackageViewState extends State<RegisterPackageView> {
                             CustomButton(
                               text: 'Registrar Recepción',
                               icon: Icons.check_circle_outline_rounded,
-                              backgroundColor: Colors.indigo.shade800,
+                              backgroundColor: _units.isEmpty ? Colors.grey : Colors.indigo.shade800,
                               isLoading: _isSaving,
                               height: 48,
-                              onPressed: _savePackage,
+                              onPressed: _units.isEmpty ? null : _savePackage,
                             ),
                           ],
                         ),

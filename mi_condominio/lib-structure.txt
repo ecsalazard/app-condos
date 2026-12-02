@@ -1,9 +1,12 @@
 lib
   |-models
   |  |-announcement_model.dart
+  |  |-package_model.dart
   |  |-condominium_model.dart
+  |  |-ticket_model.dart
   |  |-receipt_model.dart
   |  |-user_model.dart
+  |  |-poll_model.dart
   |  |-unit_model.dart
   |  |-reservation_model.dart
   |  |-visitor_model.dart
@@ -18,21 +21,24 @@ lib
   |  |  |-receipts_list_view.dart
   |  |  |-issue_receipts_view.dart
   |  |  |-payment_report_view.dart
+  |  |  |-building_expenses_view.dart
   |  |  |-payment_reconciliation_view.dart
   |  |  |-units_management_view.dart
   |  |  |-admin_ledger_view.dart
+  |  |  |-delinquency_report_view.dart
   |  |-auth
   |  |  |-role_selector.dart
   |  |  |-login_view.dart
   |  |-admin
+  |  |  |-building_setup_view.dart
+  |  |  |-create_poll_view.dart
+  |  |  |-register_package_view.dart
   |  |  |-admin_reservations_view.dart
   |  |  |-create_announcement_view.dart
   |  |  |-visitor_log_view.dart
-  |  |  |-building_setup_view.dart.dart
   |  |-spaces
   |  |  |-booking_form_view.dart
   |  |  |-spaces_list_view.dart
-  |  |  |-admin_reservations_view.dart
   |  |-dashboard
   |  |  |-admin_dashboard_view.dart
   |  |  |-resident_dashboard_view.dart
@@ -43,6 +49,7 @@ lib
   |  |-community
   |  |  |-polls_view.dart
   |  |  |-packages_view.dart
+  |  |  |-maintenance_view.dart
   |-main.dart
   |-widgets
   |  |-app_drawer.dart

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import '../../models/reservation_model.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
-
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor de contexto global
 
 class BookingFormView extends StatefulWidget {
   final String unitNumber;
@@ -23,6 +23,8 @@ class _BookingFormViewState extends State<BookingFormView> {
 
   String _selectedSpace = 'Salón de Fiestas';
   String _selectedTimeSlot = '2:00 PM - 10:00 PM';
+  bool _isLoading = false;
+  final supabase = Supabase.instance.client;
 
   // Mapa de espacios y sus tarifas asociadas
   final Map<String, double> _spacesCatalog = {
@@ -42,7 +44,6 @@ class _BookingFormViewState extends State<BookingFormView> {
   @override
   void initState() {
     super.initState();
-    // Fecha inicial sugerida (2 días a futuro)
     final initialDate = DateTime.now().add(const Duration(days: 2));
     _dateController.text =
         '${initialDate.year}-${initialDate.month.toString().padLeft(2, '0')}-${initialDate.day.toString().padLeft(2, '0')}';
@@ -69,23 +70,55 @@ class _BookingFormViewState extends State<BookingFormView> {
     }
   }
 
-  void _submitBooking() {
-    if (_formKey.currentState!.validate()) {
+  Future<void> _submitBooking() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    setState(() => _isLoading = true);
+
+    try {
+      // 1. Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
+      final contextData = await BuildingContext.instance.resolveResidentContext();
+      final buildingId = contextData['building_id'];
+      final unitId = contextData['unit_id'];
+      final unitLabel = contextData['unit_label'] ?? widget.unitNumber;
+
+      if (buildingId == null || unitId == null) {
+        throw 'Tu cuenta no tiene un apartamento o edificio asociado.';
+      }
+
       final currentFee = _spacesCatalog[_selectedSpace] ?? 0.0;
-      
-      final newReservation = ReservationModel(
-        id: 'res_${DateTime.now().millisecondsSinceEpoch}',
-        spaceName: _selectedSpace,
-        unitNumber: widget.unitNumber,
-        reservedBy: widget.userName,
-        date: _dateController.text,
-        timeSlot: _selectedTimeSlot,
-        status: 'Pendiente',
-        fee: currentFee,
+
+      // 2. Insertar directamente en la tabla 'reservations' de Supabase
+      await supabase.from('reservations').insert({
+        'building_id': buildingId,
+        'unit_id': unitId,
+        'spaceName': _selectedSpace,
+        'unitNumber': unitLabel,
+        'reservedBy': widget.userName,
+        'date': _dateController.text,
+        'timeSlot': _selectedTimeSlot,
+        'status': 'Pendiente',
+        'fee': currentFee,
+      });
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('¡Solicitud de reserva enviada con éxito! Espera aprobación.'),
+          backgroundColor: Colors.green.shade700,
+        ),
       );
 
-      // Retornamos la reserva creada hacia la pantalla anterior
-      Navigator.pop(context, newReservation);
+      // Retornamos true para indicar éxito a la vista anterior
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al enviar reserva: $e'), backgroundColor: Colors.red.shade700),
+      );
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -214,7 +247,8 @@ class _BookingFormViewState extends State<BookingFormView> {
                         text: 'Enviar Solicitud',
                         icon: Icons.event_available,
                         backgroundColor: Colors.orange.shade800,
-                        onPressed: _submitBooking, // 👈 Conserva tu función original aquí
+                        isLoading: _isLoading,
+                        onPressed: _submitBooking,
                       )
                     ],
                   ),

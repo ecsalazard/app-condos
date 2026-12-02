@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/payment_model.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 
 class PaymentReconciliationView extends StatefulWidget {
   const PaymentReconciliationView({super.key});
@@ -19,20 +20,26 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
   void initState() {
     super.initState();
     _paymentsFuture = _fetchPendingPayments();
+
+    // Escuchamos si el superadmin cambia de edificio arriba para recargar automáticamente
+    BuildingContext.instance.addListener(_onBuildingChanged);
   }
 
-  // Consultar pagos en revisión con relaciones (Join a units y receipts)
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onBuildingChanged);
+    super.dispose();
+  }
+
+  void _onBuildingChanged() {
+    if (mounted) {
+      _refreshPayments();
+    }
+  }
+
+  // Consultar pagos en revisión utilizando el building_id activo del contexto global
   Future<List<PaymentModel>> _fetchPendingPayments() async {
-    final user = supabase.auth.currentUser;
-    if (user == null) return [];
-
-    final profile = await supabase
-        .from('profiles')
-        .select('building_id')
-        .eq('id', user.id)
-        .single();
-
-    final buildingId = profile['building_id'];
+    final buildingId = BuildingContext.instance.selectedBuildingId;
     if (buildingId == null) return [];
 
     final response = await supabase

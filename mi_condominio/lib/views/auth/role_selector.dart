@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart'; // 👈 Importante para consultar Supabase
 import '../dashboard/resident_dashboard_view.dart';
 import '../dashboard/admin_dashboard_view.dart';
-import '../admin/visitor_log_view.dart'; // ✨ AGREGADO: Importamos la garita
+import '../admin/visitor_log_view.dart';
 import 'login_view.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 
 class RoleSelectorView extends StatelessWidget {
   final String userEmail;
-  final List<String> availableRoles; // Ej: ['Residente', 'Administrador / Junta', 'Vigilancia / Garita']
+  final List<String> availableRoles; // Ej: ['Residente', 'Administrador / Junta', 'superadmin']
 
   const RoleSelectorView({
     super.key,
@@ -86,16 +88,56 @@ class RoleSelectorView extends StatelessWidget {
     );
   }
 
-  // ✨ ACTUALIZADO: Ahora maneja los 3 roles y usa Navigator.push para facilitar las pruebas
-  void _navigateToRole(BuildContext context, String role) {
-    if (role.contains('Administrador') || role.contains('Junta')) {
+  // ✨ ACTUALIZADO: Cargamos los edificios en el BuildingContext antes de entrar al panel admin
+  Future<void> _navigateToRole(BuildContext context, String role) async {
+    final supabase = Supabase.instance.client;
+    
+    // Detectamos si el rol seleccionado es Superadmin o Administrador
+    final bool isSuperAdmin = role.toLowerCase().contains('superadmin');
+    final bool isAdmin = role.contains('Administrador') || role.contains('Junta') || isSuperAdmin;
+    final bool isSecurity = role.contains('Vigilancia') || role.contains('Garita');
+
+    if (isAdmin) {
+      try {
+        if (isSuperAdmin) {
+          // Si es Superadmin, cargamos TODOS los edificios del sistema
+          final allBuildings = await supabase.from('buildings').select('id, name');
+          BuildingContext.instance.setBuildings(
+            List<Map<String, dynamic>>.from(allBuildings),
+          );
+        } else {
+          // Si es Admin normal, buscamos su edificio asignado en 'profiles'
+          final userId = supabase.auth.currentUser?.id;
+          if (userId != null) {
+            final profile = await supabase
+                .from('profiles')
+                .select('building_id')
+                .eq('id', userId)
+                .maybeSingle();
+
+            final buildingId = profile?['building_id'];
+            if (buildingId != null) {
+              final singleBuilding = await supabase
+                  .from('buildings')
+                  .select('id, name')
+                  .eq('id', buildingId)
+                  .single();
+              BuildingContext.instance.setBuildings([singleBuilding]);
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('Error cargando edificios para el rol admin: $e');
+      }
+
+      if (!context.mounted) return;
       Navigator.push(
         context,
         MaterialPageRoute(
           builder: (context) => AdminDashboardView(userEmail: userEmail),
         ),
       );
-    } else if (role.contains('Vigilancia') || role.contains('Garita')) {
+    } else if (isSecurity) {
       Navigator.push(
         context,
         MaterialPageRoute(
@@ -121,11 +163,10 @@ class _RoleCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // ✨ ACTUALIZADO: Detectamos los 3 tipos de rol
-    final bool isAdmin = roleName.contains('Administrador') || roleName.contains('Junta');
+    final bool isSuperAdmin = roleName.toLowerCase().contains('superadmin');
+    final bool isAdmin = roleName.contains('Administrador') || roleName.contains('Junta') || isSuperAdmin;
     final bool isSecurity = roleName.contains('Vigilancia') || roleName.contains('Garita');
 
-    // Definimos estilo visual según el rol
     Color bgColor = Colors.indigo.shade50;
     Color iconColor = Colors.indigo;
     IconData iconData = Icons.person;
@@ -134,8 +175,8 @@ class _RoleCard extends StatelessWidget {
     if (isAdmin) {
       bgColor = Colors.indigo.shade900;
       iconColor = Colors.white;
-      iconData = Icons.admin_panel_settings;
-      subtitle = 'Acceso a finanzas, recibos y gestión';
+      iconData = isSuperAdmin ? Icons.admin_panel_settings_rounded : Icons.admin_panel_settings;
+      subtitle = isSuperAdmin ? 'Control global de múltiples condominios' : 'Acceso a finanzas, recibos y gestión';
     } else if (isSecurity) {
       bgColor = Colors.blueGrey.shade800;
       iconColor = Colors.white;

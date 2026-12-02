@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos el contexto unificado
 
 class PaymentReportView extends StatefulWidget {
   const PaymentReportView({super.key});
@@ -38,29 +39,24 @@ class _PaymentReportViewState extends State<PaymentReportView> {
     _fetchPendingReceipts();
   }
 
-  // 1. Consultar recibos pendientes del residente actual
+  // 1. Consultar recibos pendientes utilizando el contexto unificado
   Future<void> _fetchPendingReceipts() async {
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) return;
+      // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
+      final contextData = await BuildingContext.instance.resolveResidentContext();
+      final buildingId = contextData['building_id'];
+      final unitId = contextData['unit_id'];
 
-      // Obtenemos el perfil del usuario para conocer su unidad o edificio
-      final profile = await supabase
-          .from('profiles')
-          .select('unit_id, building_id')
-          .eq('id', user.id)
-          .single();
-
-      final unitId = profile['unit_id'];
-      if (unitId == null) {
-        setState(() => _isLoadingReceipts = false);
+      if (buildingId == null || unitId == null) {
+        if (mounted) setState(() => _isLoadingReceipts = false);
         return;
       }
 
-      // Consultamos los recibos en estado 'pending' de esta unidad
+      // Consultamos los recibos en estado 'pending' de esta unidad y edificio
       final response = await supabase
           .from('receipts')
           .select()
+          .eq('building_id', buildingId)
           .eq('unit_id', unitId)
           .eq('status', 'pending')
           .order('due_date', ascending: true);
@@ -80,7 +76,7 @@ class _PaymentReportViewState extends State<PaymentReportView> {
     }
   }
 
-  // 2. Registrar el reporte de pago en Supabase
+  // 2. Registrar el reporte de pago en Supabase usando el contexto unificado
   Future<void> _submitPaymentReport() async {
     if (!_formKey.currentState!.validate()) return;
     if (_selectedReceiptId == null) {
@@ -93,17 +89,14 @@ class _PaymentReportViewState extends State<PaymentReportView> {
     setState(() => _isLoading = true);
 
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) throw 'No hay sesión activa';
+      // Obtenemos el contexto unificado
+      final contextData = await BuildingContext.instance.resolveResidentContext();
+      final buildingId = contextData['building_id'];
+      final unitId = contextData['unit_id'];
 
-      final profile = await supabase
-          .from('profiles')
-          .select('unit_id, building_id')
-          .eq('id', user.id)
-          .single();
-
-      final unitId = profile['unit_id'];
-      final buildingId = profile['building_id'];
+      if (buildingId == null || unitId == null) {
+        throw 'No se pudo resolver el contexto del edificio o unidad.';
+      }
 
       // Insertamos el reporte en la tabla 'payments'
       await supabase.from('payments').insert({
@@ -118,7 +111,7 @@ class _PaymentReportViewState extends State<PaymentReportView> {
         'status': 'under_review', // Estado inicial para revisión del administrador
       });
 
-      // Opcional: Actualizar el estado del recibo a 'under_review' o 'reported'
+      // Actualizar el estado del recibo a 'under_review'
       await supabase
           .from('receipts')
           .update({'status': 'under_review'})
@@ -209,9 +202,8 @@ class _PaymentReportViewState extends State<PaymentReportView> {
                                       style: TextStyle(color: Colors.amber.shade800, fontWeight: FontWeight.w500),
                                     ),
                                   )
-
                                 : DropdownButtonFormField<String>(
-                                    initialValue: _selectedReceiptId,
+                                    value: _selectedReceiptId,
                                     decoration: InputDecoration(
                                       labelText: 'Seleccionar Recibo *',
                                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
@@ -229,7 +221,6 @@ class _PaymentReportViewState extends State<PaymentReportView> {
                                     onChanged: (value) {
                                       setState(() {
                                         _selectedReceiptId = value;
-                                        // Autocompletar el monto con el del recibo seleccionado
                                         final receipt = _pendingReceipts.firstWhere((r) => r['id'] == value);
                                         _amountController.text = receipt['amount'].toString();
                                       });
@@ -240,7 +231,7 @@ class _PaymentReportViewState extends State<PaymentReportView> {
 
                             // Método de Pago
                             DropdownButtonFormField<String>(
-                              initialValue: _selectedPaymentMethod,
+                              value: _selectedPaymentMethod,
                               decoration: InputDecoration(
                                 labelText: 'Método de Pago *',
                                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
@@ -293,11 +284,7 @@ class _PaymentReportViewState extends State<PaymentReportView> {
                                       prefixIcon: const Icon(Icons.attach_money),
                                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                                     ),
-                                    validator: (v) {
-                                      if (v == null || v.isEmpty) return 'Ingresa el monto';
-                                      if (double.tryParse(v) == null || double.parse(v) <= 0) return 'Monto inválido';
-                                      return null;
-                                    },
+                                    validator: (v) => v == null || v.isEmpty ? 'Ingresa el monto' : null,
                                   ),
                                 ),
                                 const SizedBox(width: 12),

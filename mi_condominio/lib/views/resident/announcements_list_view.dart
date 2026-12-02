@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/announcement_model.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor de contexto global
 
 class AnnouncementsListView extends StatefulWidget {
   const AnnouncementsListView({super.key});
@@ -20,16 +21,10 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
   }
 
   Future<List<AnnouncementModel>> _fetchAnnouncements() async {
-    final user = supabase.auth.currentUser;
-    if (user == null) return [];
+    // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
+    final contextData = await BuildingContext.instance.resolveResidentContext();
+    final buildingId = contextData['building_id'];
 
-    final profile = await supabase
-        .from('profiles')
-        .select('building_id')
-        .eq('id', user.id)
-        .single();
-
-    final buildingId = profile['building_id'];
     if (buildingId == null) return [];
 
     final response = await supabase
@@ -82,6 +77,7 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
+            tooltip: 'Actualizar anuncios',
             onPressed: _refreshAnnouncements,
           ),
         ],
@@ -183,7 +179,7 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
                                 Icon(Icons.access_time, size: 14, color: Colors.grey[500]),
                                 const SizedBox(width: 4),
                                 Text(
-                                  item.createdAt.split('T')[0], // Muestra la fecha YYYY-MM-DD
+                                  item.createdAt.split('T')[0],
                                   style: TextStyle(fontSize: 12, color: Colors.grey[500]),
                                 ),
                               ],

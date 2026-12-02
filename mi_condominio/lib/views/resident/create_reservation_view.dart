@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor de contexto global
 
 class CreateReservationView extends StatefulWidget {
   const CreateReservationView({super.key});
@@ -47,32 +48,28 @@ class _CreateReservationViewState extends State<CreateReservationView> {
       final user = supabase.auth.currentUser;
       if (user == null) throw 'No hay sesión de usuario activa.';
 
-      // Obtener el building_id y unit_id del perfil del residente
-      final profile = await supabase
-          .from('profiles')
-          .select('building_id, unit_id')
-          .eq('id', user.id)
-          .single();
-
-      final buildingId = profile['building_id'];
-      final unitId = profile['unit_id'];
+      // 1. Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
+      final contextData = await BuildingContext.instance.resolveResidentContext();
+      final buildingId = contextData['building_id'];
+      final unitId = contextData['unit_id'];
+      final unitLabel = contextData['unit_label'] ?? 'Mi Unidad';
 
       if (buildingId == null || unitId == null) {
         throw 'Tu cuenta no tiene un apartamento o edificio asociado.';
       }
 
-      // Insertar la solicitud de reserva en Supabase
-        await supabase.from('reservations').insert({
+      // 2. Insertar la solicitud de reserva en Supabase vinculada al edificio y unidad resueltos
+      await supabase.from('reservations').insert({
         'building_id': buildingId,
         'unit_id': unitId,
-        'spaceName': _selectedArea, // Ej: "Salón de Fiestas"
-        'unitNumber': 'Torre A - 201', // O puedes consultarlo de la tabla units si ya lo tienes en el perfil
-        'reservedBy': user.email?.split('@')[0] ?? 'Residente', // Nombre del usuario
-        'date': formattedDate, // Ej: "2026-06-20"
-        'timeSlot': '2:00 PM - 10:00 PM', // El horario seleccionado
+        'spaceName': _selectedArea,
+        'unitNumber': unitLabel,
+        'reservedBy': user.email?.split('@')[0] ?? 'Residente',
+        'date': formattedDate,
+        'timeSlot': '2:00 PM - 10:00 PM',
         'status': 'Pendiente',
-        'fee': 0.0, // Tarifa si aplica
-        });
+        'fee': 0.0,
+      });
 
       if (!mounted) return;
 

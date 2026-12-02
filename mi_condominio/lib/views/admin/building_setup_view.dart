@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 import '../dashboard/admin_dashboard_view.dart';
 
 class BuildingSetupView extends StatefulWidget {
@@ -65,9 +66,8 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
       }).select().single();
 
       final String buildingId = buildingResponse['id'];
-      // final int totalUnits = buildingResponse['total_units']; - se comenta, no tiene uso
 
-      // 2. Actualizamos el perfil del usuario actual (Admin)
+      // 2. Actualizamos el perfil del usuario actual
       await supabase.from('profiles').upsert({
         'id': user.id,
         'building_id': buildingId,
@@ -76,7 +76,17 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
         'role': 'admin',
       });
 
-      // 3. Cálculos de alícuotas y generación inteligente de unidades
+      // 3. Registramos la relación en 'admin_buildings' para soporte multi-edificio
+      await supabase.from('admin_buildings').upsert({
+        'admin_id': user.id,
+        'building_id': buildingId,
+      }, onConflict: 'admin_id, building_id');
+
+      // 4. Actualizamos el contexto global para seleccionarlo inmediatamente
+      await BuildingContext.instance.loadBuildingsForUser();
+      BuildingContext.instance.selectBuilding(buildingId);
+
+      // 5. Cálculos de alícuotas y generación inteligente de unidades
       List<Map<String, dynamic>> unitsToInsert = [];
 
       double commercialPool = commCount > 0 ? commShare : 0.0;
@@ -98,14 +108,14 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
 
             switch (_nomenclatureType) {
               case 'dash':
-                unitNumber = '$floor-$unitInFloor'; // Ej: 4-2
+                unitNumber = '$floor-$unitInFloor';
                 break;
               case 'sequential':
-                unitNumber = '$sequentialCounter'; // Ej: 24
+                unitNumber = '$sequentialCounter';
                 break;
               case 'standard':
               default:
-                unitNumber = '$floor${unitInFloor.toString().padLeft(2, '0')}'; // Ej: 402
+                unitNumber = '$floor${unitInFloor.toString().padLeft(2, '0')}';
                 break;
             }
 
@@ -121,8 +131,8 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
           }
         }
 
-        // B. Generar Penthouses (si aplica para esta torre/edificio)
-        if (_hasPenthouse && t == 1) { // Por lo general se concentran o se distribuyen en la torre principal
+        // B. Generar Penthouses
+        if (_hasPenthouse && t == 1) {
           for (int ph = 1; ph <= phCount; ph++) {
             unitsToInsert.add({
               'building_id': buildingId,
@@ -134,7 +144,7 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
           }
         }
 
-        // C. Generar Locales Comerciales (si aplica)
+        // C. Generar Locales Comerciales
         if (_hasCommercial && t == 1) {
           for (int comm = 1; comm <= commCount; comm++) {
             unitsToInsert.add({
@@ -161,7 +171,7 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
         ),
       );
 
-      // Redirigimos al Panel de Administración con tu misma ruta
+      // Redirigimos al Panel de Administración
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
@@ -221,7 +231,6 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Encabezado
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
@@ -243,8 +252,6 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                         ),
                       ),
                       const SizedBox(height: 24),
-
-                      // Nombre del Edificio
                       TextFormField(
                         controller: _nameController,
                         decoration: InputDecoration(
@@ -256,8 +263,6 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                         validator: (val) => val == null || val.trim().isEmpty ? 'Requerido' : null,
                       ),
                       const SizedBox(height: 16),
-
-                      // RIF y Dirección en fila
                       Row(
                         children: [
                           Expanded(
@@ -287,8 +292,6 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                         ],
                       ),
                       const SizedBox(height: 16),
-
-                      // Dirección Física
                       TextFormField(
                         controller: _addressController,
                         maxLines: 2,
@@ -307,10 +310,8 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.indigo),
                       ),
                       const SizedBox(height: 16),
-
-                      // Patrón de Nomenclatura
                       DropdownButtonFormField<String>(
-                        initialValue: _nomenclatureType,
+                        value: _nomenclatureType,
                         decoration: InputDecoration(
                           labelText: 'Patrón de Numeración de Apartamentos',
                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
@@ -323,8 +324,6 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                         onChanged: (val) => setState(() => _nomenclatureType = val ?? 'standard'),
                       ),
                       const SizedBox(height: 16),
-
-                      // Pisos y Aptos por piso
                       Row(
                         children: [
                           Expanded(
@@ -353,8 +352,6 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                         ],
                       ),
                       const SizedBox(height: 10),
-
-                      // Switch Penthouses
                       SwitchListTile(
                         title: const Text('¿Posee Penthouses?', style: TextStyle(fontWeight: FontWeight.w500)),
                         value: _hasPenthouse,
@@ -372,8 +369,6 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                         ),
                         const SizedBox(height: 10),
                       ],
-
-                      // Switch Locales Comerciales
                       SwitchListTile(
                         title: const Text('¿Posee Locales Comerciales?', style: TextStyle(fontWeight: FontWeight.w500)),
                         value: _hasCommercial,
@@ -409,8 +404,6 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                         ),
                       ],
                       const SizedBox(height: 28),
-
-                      // Botón de guardar
                       CustomButton(
                         text: 'Registrar Condominio y Unidades',
                         icon: Icons.save_outlined,

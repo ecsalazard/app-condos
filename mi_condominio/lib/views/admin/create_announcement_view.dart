@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 
 class CreateAnnouncementView extends StatefulWidget {
   const CreateAnnouncementView({super.key});
@@ -30,20 +31,11 @@ class _CreateAnnouncementViewState extends State<CreateAnnouncementView> {
     setState(() => _isLoading = true);
 
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) throw 'No hay sesión activa';
+      // 1. Obtenemos el building_id activo directamente del contexto global
+      final buildingId = BuildingContext.instance.selectedBuildingId;
+      if (buildingId == null) throw 'No hay un edificio seleccionado.';
 
-      // 1. Obtenemos el building_id del admin logueado
-      final profile = await supabase
-          .from('profiles')
-          .select('building_id')
-          .eq('id', user.id)
-          .single();
-
-      final buildingId = profile['building_id'];
-      if (buildingId == null) throw 'El administrador no tiene edificio asignado.';
-
-      // 2. Insertamos el comunicado en Supabase
+      // 2. Insertamos el comunicado en Supabase ligado al edificio activo
       await supabase.from('announcements').insert({
         'building_id': buildingId,
         'title': _titleController.text.trim(),
@@ -132,7 +124,7 @@ class _CreateAnnouncementViewState extends State<CreateAnnouncementView> {
 
                       // Selector de Prioridad
                       DropdownButtonFormField<String>(
-                        initialValue: _selectedPriority,
+                        value: _selectedPriority,
                         decoration: InputDecoration(
                           labelText: 'Nivel de Prioridad',
                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
+import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
 
 class CreatePollView extends StatefulWidget {
   const CreatePollView({super.key});
@@ -49,17 +50,9 @@ class _CreatePollViewState extends State<CreatePollView> {
     setState(() => _isLoading = true);
 
     try {
-      final user = supabase.auth.currentUser;
-      if (user == null) throw 'No hay sesión activa.';
-
-      final profile = await supabase
-          .from('profiles')
-          .select('building_id')
-          .eq('id', user.id)
-          .single();
-
-      final buildingId = profile['building_id'];
-      if (buildingId == null) throw 'Administrador sin edificio asociado.';
+      // 1. Obtenemos el building_id activo directamente del contexto global
+      final buildingId = BuildingContext.instance.selectedBuildingId;
+      if (buildingId == null) throw 'No hay un edificio seleccionado.';
 
       List<String> optionsList = _optionControllers
           .map((c) => c.text.trim())
@@ -70,6 +63,7 @@ class _CreatePollViewState extends State<CreatePollView> {
         throw 'Debe ingresar al menos 2 opciones válidas.';
       }
 
+      // 2. Insertamos la votación en Supabase ligada al edificio activo
       await supabase.from('polls').insert({
         'building_id': buildingId,
         'title': _titleController.text.trim(),
