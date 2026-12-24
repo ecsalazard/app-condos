@@ -3,7 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/receipt_model.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/status_badge.dart';
-import '../../core/utils/building_context.dart'; // 👈 Importamos el contexto unificado
+import '../../core/utils/building_context.dart';
 import 'payment_report_view.dart';
 
 class ReceiptsListView extends StatefulWidget {
@@ -21,15 +21,32 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
   void initState() {
     super.initState();
     _receiptsFuture = _fetchMyReceipts();
+    BuildingContext.instance.addListener(_onContextChanged);
+  }
+
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onContextChanged);
+    super.dispose();
+  }
+
+  void _onContextChanged() {
+    if (mounted) {
+      _refreshReceipts();
+    }
   }
 
   Future<List<ReceiptModel>> _fetchMyReceipts() async {
-    // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
     final contextData = await BuildingContext.instance.resolveResidentContext();
-    final buildingId = contextData['building_id'];
-    final unitId = contextData['unit_id'];
+    final buildingId = contextData['building_id']?.toString();
+    final unitId = contextData['unit_id']?.toString();
 
-    if (buildingId == null || unitId == null) return [];
+    if (buildingId == null ||
+        buildingId.isEmpty ||
+        unitId == null ||
+        unitId.isEmpty) {
+      return [];
+    }
 
     final response = await supabase
         .from('receipts')
@@ -38,23 +55,30 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
         .eq('unit_id', unitId)
         .order('due_date', ascending: false);
 
-    // Mapeamos a ReceiptModel
-    return (response as List).map((json) => ReceiptModel.fromJson(json)).toList();
+    return (response as List)
+        .map((json) => ReceiptModel.fromJson(Map<String, dynamic>.from(json)))
+        .toList();
   }
 
   void _refreshReceipts() {
+    if (!mounted) return;
     setState(() {
       _receiptsFuture = _fetchMyReceipts();
     });
   }
 
   String _mapStatusLabel(String status) {
-    switch (status) {
+    switch (status.trim().toLowerCase()) {
       case 'paid':
+      case 'pagado':
+      case 'conciliado':
         return 'Pagado';
       case 'under_review':
+      case 'en revisión':
+      case 'en revision':
         return 'En revisión';
       case 'pending':
+      case 'pendiente':
       default:
         return 'Pendiente';
     }
@@ -91,7 +115,13 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
 
                     if (snapshot.hasError) {
                       return Center(
-                        child: Text('Error al cargar recibos: ${snapshot.error}'),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16.0),
+                          child: Text(
+                            'Error al cargar recibos: ${snapshot.error}',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
                       );
                     }
 
@@ -102,7 +132,11 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(Icons.receipt_long_outlined, size: 64, color: Colors.grey[400]),
+                            Icon(
+                              Icons.receipt_long_outlined,
+                              size: 64,
+                              color: Colors.grey[400],
+                            ),
                             const SizedBox(height: 16),
                             const Text(
                               'No tienes recibos emitidos aún.',
@@ -120,7 +154,11 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
                         itemCount: receipts.length,
                         itemBuilder: (context, index) {
                           final receipt = receipts[index];
-                          final status = receipt.status;
+                          final normalizedStatus =
+                              receipt.status.trim().toLowerCase();
+                          final isPaid = normalizedStatus == 'paid' ||
+                              normalizedStatus == 'pagado' ||
+                              normalizedStatus == 'conciliado';
 
                           return Card(
                             elevation: 1,
@@ -129,25 +167,35 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: ListTile(
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
                               leading: CircleAvatar(
-                                backgroundColor: status == 'paid'
+                                backgroundColor: isPaid
                                     ? Colors.green.shade50
                                     : Colors.indigo.shade50,
                                 child: Icon(
-                                  status == 'paid' ? Icons.check_circle : Icons.receipt,
-                                  color: status == 'paid' ? Colors.green : Colors.indigo.shade900,
+                                  isPaid ? Icons.check_circle : Icons.receipt,
+                                  color: isPaid
+                                      ? Colors.green
+                                      : Colors.indigo.shade900,
                                 ),
                               ),
                               title: Text(
                                 receipt.period,
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 16,
+                                ),
                               ),
                               subtitle: Text(
                                 'Vence: ${receipt.dueDate}\nMonto: \$${receipt.amount.toStringAsFixed(2)}',
                               ),
                               isThreeLine: true,
-                              trailing: StatusBadge(status: _mapStatusLabel(status)),
+                              trailing: StatusBadge(
+                                status: _mapStatusLabel(receipt.status),
+                              ),
                             ),
                           );
                         },
@@ -165,7 +213,9 @@ class _ReceiptsListViewState extends State<ReceiptsListView> {
                   onPressed: () async {
                     await Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const PaymentReportView()),
+                      MaterialPageRoute(
+                        builder: (_) => const PaymentReportView(),
+                      ),
                     );
                     _refreshReceipts();
                   },

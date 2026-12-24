@@ -13,26 +13,160 @@ import '../community/maintenance_view.dart';
 import '../community/polls_view.dart';
 import '../community/packages_view.dart';
 import '../../widgets/custom_button.dart';
-import '../../widgets/building_selector_dropdown.dart'; // 👈 Selector de edificios
-import '../../core/utils/building_context.dart'; // 👈 Contexto global de edificios
+import '../../widgets/building_selector_dropdown.dart';
+import '../../core/utils/building_context.dart';
 
-class AdminDashboardView extends StatelessWidget {
+class AdminDashboardView extends StatefulWidget {
   final String userEmail;
 
   const AdminDashboardView({super.key, required this.userEmail});
 
   @override
+  State<AdminDashboardView> createState() => _AdminDashboardViewState();
+}
+
+class _AdminDashboardViewState extends State<AdminDashboardView> {
+  String? _lastLoadedBuildingId;
+  bool _loadingKpis = false;
+
+  String _collectionRateText = '0%';
+  String _collectionSubtitle = '\$0 / \$0';
+  String _delinquencyAmountText = '\$0';
+  String _delinquencySubtitle = '0 unidades vencidas';
+
+  @override
+  void initState() {
+    super.initState();
+    BuildingContext.instance.addListener(_onBuildingContextChanged);
+    _initContextAndKpis();
+  }
+
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onBuildingContextChanged);
+    super.dispose();
+  }
+
+  Future<void> _initContextAndKpis() async {
+    if (BuildingContext.instance.buildings.isEmpty) {
+      await BuildingContext.instance.loadBuildingsForUser();
+    }
+    final currentId = BuildingContext.instance.selectedBuildingId;
+    if (currentId != null) {
+      await _loadKpisForBuilding(currentId);
+    }
+  }
+
+  void _onBuildingContextChanged() {
+    final currentId = BuildingContext.instance.selectedBuildingId;
+    if (currentId != null && currentId != _lastLoadedBuildingId) {
+      _loadKpisForBuilding(currentId);
+    } else if (currentId == null) {
+      if (!mounted) return;
+      setState(() {
+        _lastLoadedBuildingId = null;
+        _collectionRateText = '0%';
+        _collectionSubtitle = '\$0 / \$0';
+        _delinquencyAmountText = '\$0';
+        _delinquencySubtitle = '0 unidades vencidas';
+      });
+    }
+  }
+
+  Future<void> _loadKpisForBuilding(String buildingId) async {
+    if (!mounted) return;
+    setState(() {
+      _loadingKpis = true;
+      _lastLoadedBuildingId = buildingId;
+    });
+
+    try {
+      final supabase = Supabase.instance.client;
+
+      final List<dynamic> receipts = await supabase
+          .from('receipts')
+          .select('amount, status, unit_id')
+          .eq('building_id', buildingId);
+
+      double totalBilled = 0;
+      double totalCollected = 0;
+      double totalPending = 0;
+      final Set<String> delinquentUnits = {};
+
+      for (final row in receipts) {
+        final amount = (row['amount'] as num?)?.toDouble() ?? 0.0;
+        final status = (row['status'] ?? '').toString().toLowerCase();
+        totalBilled += amount;
+
+        if (status == 'paid' || status == 'pagado' || status == 'conciliado') {
+          totalCollected += amount;
+        } else if (status == 'pending' ||
+            status == 'pendiente' ||
+            status == 'overdue' ||
+            status == 'vencido') {
+          totalPending += amount;
+          final unitId = row['unit_id']?.toString();
+          if (unitId != null && unitId.isNotEmpty) {
+            delinquentUnits.add(unitId);
+          }
+        }
+      }
+
+      final rate = totalBilled > 0
+          ? ((totalCollected / totalBilled) * 100).round()
+          : 0;
+
+      if (!mounted) return;
+      setState(() {
+        _collectionRateText = '$rate%';
+        _collectionSubtitle =
+            '\$${totalCollected.toStringAsFixed(0)} / \$${totalBilled.toStringAsFixed(0)}';
+        _delinquencyAmountText = '\$${totalPending.toStringAsFixed(0)}';
+        _delinquencySubtitle =
+            '${delinquentUnits.length} ${delinquentUnits.length == 1 ? 'unidad vencida' : 'unidades vencidas'}';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _collectionRateText = '0%';
+        _collectionSubtitle = '\$0 / \$0';
+        _delinquencyAmountText = '\$0';
+        _delinquencySubtitle = '0 unidades vencidas';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _loadingKpis = false);
+      }
+    }
+  }
+
+  Future<void> _openModule(Widget view) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => view),
+    );
+    final currentId = BuildingContext.instance.selectedBuildingId;
+    if (currentId != null) {
+      await _loadKpisForBuilding(currentId);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    // ListenableBuilder escucha cambios en BuildingContext en tiempo real
     return ListenableBuilder(
       listenable: BuildingContext.instance,
       builder: (context, child) {
         final buildingContext = BuildingContext.instance;
         final buildings = buildingContext.buildings;
         final currentBuildingId = buildingContext.selectedBuildingId;
-        
-        // Si hay más de 1 edificio cargado, mostramos el selector dinámico de superadmin
-        final bool isSuperAdmin = buildings.length > 1;
+
+        // Evita pasar un currentBuildingId huérfano si aún no está en la lista cargada
+        final String? validCurrentBuildingId = (currentBuildingId != null &&
+                buildings.any((b) => b['id']?.toString() == currentBuildingId))
+            ? currentBuildingId
+            : null;
+
+        final bool isMultiBuilding = buildings.length > 1;
 
         return Scaffold(
           backgroundColor: Colors.grey[100],
@@ -42,16 +176,18 @@ class AdminDashboardView extends StatelessWidget {
                 const Text('Panel', style: TextStyle(fontSize: 16)),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: BuildingSelectorDropdown(
-                    isSuperAdmin: isSuperAdmin,
-                    currentBuildingId: currentBuildingId,
-                    buildings: buildings,
-                    onBuildingChanged: (newBuildingId) {
-                      if (newBuildingId != null) {
-                        buildingContext.setSelectedBuilding(newBuildingId);
-                      }
-                    },
-                  ),
+                  child: buildings.isEmpty
+                      ? const SizedBox.shrink()
+                      : BuildingSelectorDropdown(
+                          isSuperAdmin: isMultiBuilding,
+                          currentBuildingId: validCurrentBuildingId,
+                          buildings: buildings,
+                          onBuildingChanged: (newBuildingId) {
+                            if (newBuildingId != null) {
+                              buildingContext.setSelectedBuilding(newBuildingId);
+                            }
+                          },
+                        ),
                 ),
               ],
             ),
@@ -62,7 +198,7 @@ class AdminDashboardView extends StatelessWidget {
                 icon: const Icon(Icons.logout),
                 tooltip: 'Cerrar sesión',
                 onPressed: () async {
-                  BuildingContext.instance.clear(); // Limpiamos el contexto al salir
+                  BuildingContext.instance.clear();
                   await Supabase.instance.client.auth.signOut();
                   if (!context.mounted) return;
                   Navigator.pushAndRemoveUntil(
@@ -95,7 +231,11 @@ class AdminDashboardView extends StatelessWidget {
                       const CircleAvatar(
                         radius: 26,
                         backgroundColor: Colors.white24,
-                        child: Icon(Icons.admin_panel_settings, size: 28, color: Colors.white),
+                        child: Icon(
+                          Icons.admin_panel_settings,
+                          size: 28,
+                          color: Colors.white,
+                        ),
                       ),
                       const SizedBox(width: 14),
                       Expanded(
@@ -112,7 +252,7 @@ class AdminDashboardView extends StatelessWidget {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              userEmail,
+                              widget.userEmail,
                               style: const TextStyle(
                                 color: Colors.white70,
                                 fontSize: 12,
@@ -126,14 +266,14 @@ class AdminDashboardView extends StatelessWidget {
                 ),
                 const SizedBox(height: 20),
 
-                // Resumen de Indicadores Financieros (KPIs)
+                // Resumen de Indicadores Financieros (KPIs) reales por edificio
                 Row(
                   children: [
                     Expanded(
                       child: _KpiCard(
                         title: 'Recaudación Mes',
-                        value: '84%',
-                        subtitle: '\$4,200 / \$5,000',
+                        value: _loadingKpis ? '...' : _collectionRateText,
+                        subtitle: _loadingKpis ? 'Cargando...' : _collectionSubtitle,
                         color: Colors.green.shade700,
                         icon: Icons.trending_up,
                       ),
@@ -142,8 +282,8 @@ class AdminDashboardView extends StatelessWidget {
                     Expanded(
                       child: _KpiCard(
                         title: 'Morosidad Total',
-                        value: '\$800',
-                        subtitle: '4 unidades vencidas',
+                        value: _loadingKpis ? '...' : _delinquencyAmountText,
+                        subtitle: _loadingKpis ? 'Cargando...' : _delinquencySubtitle,
                         color: Colors.red.shade700,
                         icon: Icons.warning_amber_rounded,
                       ),
@@ -154,7 +294,11 @@ class AdminDashboardView extends StatelessWidget {
 
                 const Text(
                   'Gestión del Condominio',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.indigo),
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.indigo,
+                  ),
                 ),
                 const SizedBox(height: 12),
 
@@ -165,161 +309,106 @@ class AdminDashboardView extends StatelessWidget {
                   mainAxisSpacing: 12,
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
-                  childAspectRatio: 2.3, // Proporción compacta
+                  childAspectRatio: 2.3,
                   children: [
                     CustomButton(
                       text: 'Control Unidades',
                       icon: Icons.apartment,
                       backgroundColor: Colors.blueGrey,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const UnitsManagementView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        UnitsManagementView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                     CustomButton(
                       text: 'Emitir Recibos',
                       icon: Icons.request_quote,
                       backgroundColor: Colors.teal,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const IssueReceiptsView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        IssueReceiptsView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                     CustomButton(
                       text: 'Conciliación',
                       icon: Icons.fact_check,
                       backgroundColor: Colors.deepOrange,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const AdminLedgerView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        AdminLedgerView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                     CustomButton(
                       text: 'Unidades Morosas',
                       icon: Icons.money_off,
                       backgroundColor: Colors.redAccent,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const DelinquencyReportView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        DelinquencyReportView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                     CustomButton(
                       text: 'Proveedores y Gastos',
                       icon: Icons.receipt_long,
                       backgroundColor: Colors.purple.shade700,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const BuildingExpensesView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        BuildingExpensesView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                     CustomButton(
                       text: 'Votaciones',
                       icon: Icons.how_to_vote_outlined,
                       backgroundColor: Colors.cyan.shade800,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const PollsView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        PollsView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                     CustomButton(
                       text: 'Aprobar Reservas',
                       icon: Icons.event_available,
                       backgroundColor: Colors.amber.shade800,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const AdminReservationsView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        AdminReservationsView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                     CustomButton(
                       text: 'Publicar Avisos',
                       icon: Icons.announcement,
                       backgroundColor: Colors.indigo,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const CreateAnnouncementView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        CreateAnnouncementView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                     CustomButton(
                       text: 'Portería y Accesos',
                       icon: Icons.security,
                       backgroundColor: Colors.brown,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const VisitorLogView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        VisitorLogView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                     CustomButton(
                       text: 'Paquetería',
                       icon: Icons.local_shipping_outlined,
                       backgroundColor: Colors.deepPurple,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const PackagesView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        PackagesView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                     CustomButton(
                       text: 'Reportar Avería',
                       icon: Icons.build_outlined,
                       backgroundColor: Colors.blueGrey,
                       height: 44,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const MaintenanceView(),
-                          ),
-                        );
-                      },
+                      onPressed: () => _openModule(
+                        MaintenanceView(key: ValueKey(currentBuildingId)),
+                      ),
                     ),
                   ],
                 ),

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
-import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
+import '../../core/utils/building_context.dart';
 import '../dashboard/admin_dashboard_view.dart';
 
 class BuildingSetupView extends StatefulWidget {
@@ -19,23 +19,53 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
   final _taxIdController = TextEditingController();
   final _addressController = TextEditingController();
   final _towersController = TextEditingController(text: '1');
-  
-  // Parámetros avanzados para la estructura de unidades
+
   final _floorsController = TextEditingController(text: '8');
   final _unitsPerFloorController = TextEditingController(text: '4');
-  String _nomenclatureType = 'standard'; // 'standard' (101), 'dash' (4-2), 'sequential' (24)
+  String _nomenclatureType = 'standard';
 
-  // Opciones avanzadas opcionales
   bool _hasPenthouse = false;
   final _penthouseCountController = TextEditingController(text: '2');
 
   bool _hasCommercial = false;
   final _commercialCountController = TextEditingController(text: '2');
-  final _commercialShareController = TextEditingController(text: '15.0'); // % del gasto total
+  final _commercialShareController = TextEditingController(text: '15.0');
 
   bool _isLoading = false;
 
+  double? _parseDecimal(String raw) {
+    final normalized = raw.trim().replaceAll(',', '.');
+    if (normalized.isEmpty) return null;
+    final parsed = double.tryParse(normalized);
+    if (parsed == null || parsed.isNaN || parsed.isInfinite) return null;
+    return parsed;
+  }
+
+  String? _validatePositiveInt(String? v) {
+    if (v == null || v.trim().isEmpty) return 'Requerido';
+    final parsed = int.tryParse(v.trim());
+    if (parsed == null || parsed <= 0) return 'Debe ser mayor a 0';
+    return null;
+  }
+
+  String? _validateNonNegativeInt(String? v) {
+    if (v == null || v.trim().isEmpty) return 'Requerido';
+    final parsed = int.tryParse(v.trim());
+    if (parsed == null || parsed < 0) return 'No puede ser negativo';
+    return null;
+  }
+
+  String? _validateCommercialShare(String? v) {
+    if (v == null || v.trim().isEmpty) return 'Requerido';
+    final parsed = _parseDecimal(v);
+    if (parsed == null || parsed < 0 || parsed >= 100) {
+      return 'Debe estar entre 0 y 99.9';
+    }
+    return null;
+  }
+
   Future<void> _saveBuilding() async {
+    if (_isLoading) return;
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isLoading = true);
@@ -50,58 +80,47 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
 
       final int towersCount = int.tryParse(_towersController.text.trim()) ?? 1;
       final int floors = int.tryParse(_floorsController.text.trim()) ?? 1;
-      final int unitsPerFloor = int.tryParse(_unitsPerFloorController.text.trim()) ?? 1;
+      final int unitsPerFloor =
+          int.tryParse(_unitsPerFloorController.text.trim()) ?? 1;
 
-      final int phCount = _hasPenthouse ? int.tryParse(_penthouseCountController.text.trim()) ?? 0 : 0;
-      final int commCount = _hasCommercial ? int.tryParse(_commercialCountController.text.trim()) ?? 0 : 0;
-      final double commShare = _hasCommercial ? double.tryParse(_commercialShareController.text.trim()) ?? 0.0 : 0.0;
+      final int phCount = _hasPenthouse
+          ? (int.tryParse(_penthouseCountController.text.trim()) ?? 0)
+          : 0;
+      final int commCount = _hasCommercial
+          ? (int.tryParse(_commercialCountController.text.trim()) ?? 0)
+          : 0;
+      final double commShare = _hasCommercial
+          ? (_parseDecimal(_commercialShareController.text) ?? 0.0)
+          : 0.0;
 
-      // 1. Insertamos el edificio en la tabla 'buildings'
-      final buildingResponse = await supabase.from('buildings').insert({
-        'name': _nameController.text.trim(),
-        'tax_id': _taxIdController.text.trim(),
-        'address': _addressController.text.trim(),
-        'towers_count': towersCount,
-        'total_units': (floors * unitsPerFloor * towersCount) + phCount + commCount,
-      }).select().single();
+      if (towersCount <= 0 || floors <= 0 || unitsPerFloor <= 0) {
+        throw 'Las cantidades de torres, pisos y apartamentos por piso deben ser mayores a 0.';
+      }
 
-      final String buildingId = buildingResponse['id'];
+      if (_hasCommercial && commCount > 0 && (commShare < 0 || commShare >= 100)) {
+        throw 'El porcentaje de gasto comercial debe ser menor a 100%.';
+      }
 
-      // 2. Actualizamos el perfil del usuario actual
-      await supabase.from('profiles').upsert({
-        'id': user.id,
-        'building_id': buildingId,
-        'full_name': widget.adminEmail.split('@')[0],
-        'email': widget.adminEmail,
-        'role': 'admin',
-      });
+      final double commercialPool = commCount > 0 ? commShare : 0.0;
+      final double residentialPool = 100.0 - commercialPool;
 
-      // 3. Registramos la relación en 'admin_buildings' para soporte multi-edificio
-      await supabase.from('admin_buildings').upsert({
-        'admin_id': user.id,
-        'building_id': buildingId,
-      }, onConflict: 'admin_id, building_id');
+      final int totalResidentialUnits =
+          ((floors * unitsPerFloor) * towersCount) + phCount;
+      if (totalResidentialUnits <= 0) {
+        throw 'Debe existir al menos una unidad residencial.';
+      }
 
-      // 4. Actualizamos el contexto global para seleccionarlo inmediatamente
-      await BuildingContext.instance.loadBuildingsForUser();
-      BuildingContext.instance.selectBuilding(buildingId);
+      final double aliquotPerResidential =
+          residentialPool / totalResidentialUnits;
+      final double aliquotPerCommercial =
+          commCount > 0 ? (commercialPool / commCount) : 0.0;
 
-      // 5. Cálculos de alícuotas y generación inteligente de unidades
-      List<Map<String, dynamic>> unitsToInsert = [];
-
-      double commercialPool = commCount > 0 ? commShare : 0.0;
-      double residentialPool = 100.0 - commercialPool;
-
-      int totalResidentialUnits = ((floors * unitsPerFloor) * towersCount) + phCount;
-      double aliquotPerResidential = residentialPool / totalResidentialUnits;
-      double aliquotPerCommercial = commCount > 0 ? commercialPool / commCount : 0.0;
-
+      final List> unitsToInsert = [];
       int sequentialCounter = 1;
 
       for (int t = 1; t <= towersCount; t++) {
-        String towerName = towersCount == 1 ? 'Única' : 'Torre $t';
+        final String towerName = towersCount == 1 ? 'Única' : 'Torre $t';
 
-        // A. Generar Pisos Residenciales Estándar
         for (int floor = 1; floor <= floors; floor++) {
           for (int unitInFloor = 1; unitInFloor <= unitsPerFloor; unitInFloor++) {
             String unitNumber;
@@ -115,12 +134,12 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                 break;
               case 'standard':
               default:
-                unitNumber = '$floor${unitInFloor.toString().padLeft(2, '0')}';
+                unitNumber =
+                    '$floor${unitInFloor.toString().padLeft(2, '0')}';
                 break;
             }
 
             unitsToInsert.add({
-              'building_id': buildingId,
               'tower': towerName,
               'unit_number': 'Apto $unitNumber',
               'aliquot': aliquotPerResidential.toStringAsFixed(4),
@@ -131,11 +150,9 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
           }
         }
 
-        // B. Generar Penthouses
-        if (_hasPenthouse && t == 1) {
+        if (_hasPenthouse && t == 1 && phCount > 0) {
           for (int ph = 1; ph <= phCount; ph++) {
             unitsToInsert.add({
-              'building_id': buildingId,
               'tower': towerName,
               'unit_number': 'PH-$ph',
               'aliquot': aliquotPerResidential.toStringAsFixed(4),
@@ -144,11 +161,9 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
           }
         }
 
-        // C. Generar Locales Comerciales
-        if (_hasCommercial && t == 1) {
+        if (_hasCommercial && t == 1 && commCount > 0) {
           for (int comm = 1; comm <= commCount; comm++) {
             unitsToInsert.add({
-              'building_id': buildingId,
               'tower': '$towerName (Comercial)',
               'unit_number': 'Local $comm',
               'aliquot': aliquotPerCommercial.toStringAsFixed(4),
@@ -158,20 +173,61 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
         }
       }
 
+      final buildingResponse = await supabase
+          .from('buildings')
+          .insert({
+            'name': _nameController.text.trim(),
+            'tax_id': _taxIdController.text.trim(),
+            'address': _addressController.text.trim(),
+            'towers_count': towersCount,
+            'total_units': unitsToInsert.length,
+          })
+          .select()
+          .single();
+
+      final String buildingId = buildingResponse['id'].toString();
+
+      final defaultFullName = widget.adminEmail.contains('@')
+          ? widget.adminEmail.split('@')[0]
+          : widget.adminEmail;
+
+      await supabase.from('profiles').upsert({
+        'id': user.id,
+        'building_id': buildingId,
+        'full_name': defaultFullName,
+        'email': widget.adminEmail,
+        'role': 'admin',
+      });
+
+      await supabase.from('admin_buildings').upsert(
+        {
+          'admin_id': user.id,
+          'building_id': buildingId,
+        },
+        onConflict: 'admin_id, building_id',
+      );
+
+      await BuildingContext.instance.loadBuildingsForUser();
+      BuildingContext.instance.selectBuilding(buildingId);
+
       if (unitsToInsert.isNotEmpty) {
-        await supabase.from('units').insert(unitsToInsert);
+        final payloadWithBuilding = unitsToInsert
+            .map((u) => {...u, 'building_id': buildingId})
+            .toList();
+        await supabase.from('units').insert(payloadWithBuilding);
       }
 
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('¡Condominio y ${unitsToInsert.length} unidades generadas correctamente!'),
+          content: Text(
+            '¡Condominio y ${unitsToInsert.length} unidades generadas correctamente!',
+          ),
           backgroundColor: Colors.green.shade700,
         ),
       );
 
-      // Redirigimos al Panel de Administración
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
@@ -240,12 +296,19 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.domain_add, size: 32, color: Colors.indigo.shade900),
+                            Icon(
+                              Icons.domain_add,
+                              size: 32,
+                              color: Colors.indigo.shade900,
+                            ),
                             const SizedBox(width: 14),
                             const Expanded(
                               child: Text(
                                 'Configura la estructura física, esquema de numeración y bloques especiales de tu edificio.',
-                                style: TextStyle(fontSize: 13, color: Colors.black87),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: Colors.black87,
+                                ),
                               ),
                             ),
                           ],
@@ -254,13 +317,18 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                       const SizedBox(height: 24),
                       TextFormField(
                         controller: _nameController,
+                        enabled: !_isLoading,
                         decoration: InputDecoration(
                           labelText: 'Nombre del Edificio / Conjunto *',
                           hintText: 'Ej: Residencias Parque Ávila',
                           prefixIcon: const Icon(Icons.apartment),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
-                        validator: (val) => val == null || val.trim().isEmpty ? 'Requerido' : null,
+                        validator: (val) => (val == null || val.trim().isEmpty)
+                            ? 'Requerido'
+                            : null,
                       ),
                       const SizedBox(height: 16),
                       Row(
@@ -268,11 +336,14 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                           Expanded(
                             child: TextFormField(
                               controller: _taxIdController,
+                              enabled: !_isLoading,
                               decoration: InputDecoration(
                                 labelText: 'RIF / Identificación Fiscal',
                                 hintText: 'Ej: J-12345678-9',
                                 prefixIcon: const Icon(Icons.badge_outlined),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
                               ),
                             ),
                           ),
@@ -280,13 +351,16 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                           Expanded(
                             child: TextFormField(
                               controller: _towersController,
+                              enabled: !_isLoading,
                               keyboardType: TextInputType.number,
                               decoration: InputDecoration(
                                 labelText: 'N° de Torres *',
                                 prefixIcon: const Icon(Icons.business),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
                               ),
-                              validator: (v) => v == null || int.tryParse(v) == null ? 'Requerido' : null,
+                              validator: _validatePositiveInt,
                             ),
                           ),
                         ],
@@ -294,12 +368,15 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                       const SizedBox(height: 16),
                       TextFormField(
                         controller: _addressController,
+                        enabled: !_isLoading,
                         maxLines: 2,
                         decoration: InputDecoration(
                           labelText: 'Dirección / Ubicación',
                           hintText: 'Ej: Av. Principal, Los Palos Grandes',
                           prefixIcon: const Icon(Icons.location_on_outlined),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
                       ),
                       const SizedBox(height: 20),
@@ -307,21 +384,46 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                       const SizedBox(height: 10),
                       const Text(
                         'Estructura y Nomenclatura de Unidades',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.indigo),
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.indigo,
+                        ),
                       ),
                       const SizedBox(height: 16),
                       DropdownButtonFormField<String>(
-                        value: _nomenclatureType,
+                        initialValue: _nomenclatureType,
                         decoration: InputDecoration(
                           labelText: 'Patrón de Numeración de Apartamentos',
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
                         items: const [
-                          DropdownMenuItem(value: 'standard', child: Text('Estándar (Ej: 101, 204 - Piso + Apto)')),
-                          DropdownMenuItem(value: 'dash', child: Text('Con Guion (Ej: 1-1, 4-2 - Piso-Apto)')),
-                          DropdownMenuItem(value: 'sequential', child: Text('Secuencial Continua (Ej: 13, 24 - Num. Única)')),
+                          DropdownMenuItem(
+                            value: 'standard',
+                            child: Text(
+                              'Estándar (Ej: 101, 204 - Piso + Apto)',
+                            ),
+                          ),
+                          DropdownMenuItem(
+                            value: 'dash',
+                            child: Text(
+                              'Con Guion (Ej: 1-1, 4-2 - Piso-Apto)',
+                            ),
+                          ),
+                          DropdownMenuItem(
+                            value: 'sequential',
+                            child: Text(
+                              'Secuencial Continua (Ej: 13, 24 - Num. Única)',
+                            ),
+                          ),
                         ],
-                        onChanged: (val) => setState(() => _nomenclatureType = val ?? 'standard'),
+                        onChanged: _isLoading
+                            ? null
+                            : (val) => setState(
+                                () => _nomenclatureType = val ?? 'standard',
+                              ),
                       ),
                       const SizedBox(height: 16),
                       Row(
@@ -329,51 +431,71 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                           Expanded(
                             child: TextFormField(
                               controller: _floorsController,
+                              enabled: !_isLoading,
                               keyboardType: TextInputType.number,
                               decoration: InputDecoration(
                                 labelText: 'Total de Pisos *',
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
                               ),
-                              validator: (v) => v == null || int.tryParse(v) == null ? 'Requerido' : null,
+                              validator: _validatePositiveInt,
                             ),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: TextFormField(
                               controller: _unitsPerFloorController,
+                              enabled: !_isLoading,
                               keyboardType: TextInputType.number,
                               decoration: InputDecoration(
                                 labelText: 'Aptos por Piso *',
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
                               ),
-                              validator: (v) => v == null || int.tryParse(v) == null ? 'Requerido' : null,
+                              validator: _validatePositiveInt,
                             ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 10),
                       SwitchListTile(
-                        title: const Text('¿Posee Penthouses?', style: TextStyle(fontWeight: FontWeight.w500)),
+                        title: const Text(
+                          '¿Posee Penthouses?',
+                          style: TextStyle(fontWeight: FontWeight.w500),
+                        ),
                         value: _hasPenthouse,
                         activeThumbColor: Colors.indigo,
-                        onChanged: (val) => setState(() => _hasPenthouse = val),
+                        onChanged: _isLoading
+                            ? null
+                            : (val) => setState(() => _hasPenthouse = val),
                       ),
                       if (_hasPenthouse) ...[
                         TextFormField(
                           controller: _penthouseCountController,
+                          enabled: !_isLoading,
                           keyboardType: TextInputType.number,
                           decoration: InputDecoration(
                             labelText: 'Cantidad de Penthouses',
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
                           ),
+                          validator: _validateNonNegativeInt,
                         ),
                         const SizedBox(height: 10),
                       ],
                       SwitchListTile(
-                        title: const Text('¿Posee Locales Comerciales?', style: TextStyle(fontWeight: FontWeight.w500)),
+                        title: const Text(
+                          '¿Posee Locales Comerciales?',
+                          style: TextStyle(fontWeight: FontWeight.w500),
+                        ),
                         value: _hasCommercial,
                         activeThumbColor: Colors.indigo,
-                        onChanged: (val) => setState(() => _hasCommercial = val),
+                        onChanged: _isLoading
+                            ? null
+                            : (val) => setState(() => _hasCommercial = val),
                       ),
                       if (_hasCommercial) ...[
                         Row(
@@ -381,23 +503,34 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                             Expanded(
                               child: TextFormField(
                                 controller: _commercialCountController,
+                                enabled: !_isLoading,
                                 keyboardType: TextInputType.number,
                                 decoration: InputDecoration(
                                   labelText: 'Cant. Locales',
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
                                 ),
+                                validator: _validateNonNegativeInt,
                               ),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
                               child: TextFormField(
                                 controller: _commercialShareController,
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                enabled: !_isLoading,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
                                 decoration: InputDecoration(
                                   labelText: '% Gasto Comercial Total',
                                   hintText: 'Ej: 15.0',
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
                                 ),
+                                validator: _validateCommercialShare,
                               ),
                             ),
                           ],
@@ -410,7 +543,7 @@ class _BuildingSetupViewState extends State<BuildingSetupView> {
                         backgroundColor: Colors.indigo.shade900,
                         isLoading: _isLoading,
                         height: 48,
-                        onPressed: _saveBuilding,
+                        onPressed: _isLoading ? null : _saveBuilding,
                       ),
                     ],
                   ),

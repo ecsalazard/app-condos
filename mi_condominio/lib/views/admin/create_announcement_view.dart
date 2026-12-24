@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
-import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
+import '../../core/utils/building_context.dart';
 
 class CreateAnnouncementView extends StatefulWidget {
   const CreateAnnouncementView({super.key});
@@ -14,40 +14,58 @@ class _CreateAnnouncementViewState extends State<CreateAnnouncementView> {
   final _formKey = GlobalKey<FormState>();
   final _titleController = TextEditingController();
   final _contentController = TextEditingController();
-  
+
   String _selectedPriority = 'normal'; // 'normal', 'important', 'urgent'
   bool _isLoading = false;
   final supabase = Supabase.instance.client;
 
-  final Map<String, String> _priorities = {
+  final Map<String, String> _priorities = const {
     'normal': 'Informativo',
     'important': 'Importante',
     'urgent': 'Urgente / Alerta',
   };
 
+  @override
+  void initState() {
+    super.initState();
+    BuildingContext.instance.addListener(_onContextChanged);
+  }
+
+  void _onContextChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
   Future<void> _publishAnnouncement() async {
+    if (_isLoading) return;
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isLoading = true);
 
     try {
-      // 1. Obtenemos el building_id activo directamente del contexto global
-      final buildingId = BuildingContext.instance.selectedBuildingId;
-      if (buildingId == null) throw 'No hay un edificio seleccionado.';
+      final buildingId =
+          BuildingContext.instance.selectedBuildingId?.toString().trim();
+      if (buildingId == null || buildingId.isEmpty) {
+        throw 'No hay un edificio seleccionado.';
+      }
 
-      // 2. Insertamos el comunicado en Supabase ligado al edificio activo
+      final priorityToSave =
+          _priorities.containsKey(_selectedPriority) ? _selectedPriority : 'normal';
+
       await supabase.from('announcements').insert({
         'building_id': buildingId,
         'title': _titleController.text.trim(),
         'content': _contentController.text.trim(),
-        'priority': _selectedPriority,
+        'priority': priorityToSave,
       });
 
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text('¡Comunicado publicado con éxito para todo el edificio!'),
+          content: const Text(
+            '¡Comunicado publicado con éxito para todo el edificio!',
+          ),
           backgroundColor: Colors.green.shade700,
         ),
       );
@@ -56,7 +74,10 @@ class _CreateAnnouncementViewState extends State<CreateAnnouncementView> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error al publicar: $e'), backgroundColor: Colors.red.shade700),
+        SnackBar(
+          content: Text('Error al publicar: $e'),
+          backgroundColor: Colors.red.shade700,
+        ),
       );
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -65,6 +86,7 @@ class _CreateAnnouncementViewState extends State<CreateAnnouncementView> {
 
   @override
   void dispose() {
+    BuildingContext.instance.removeListener(_onContextChanged);
     _titleController.dispose();
     _contentController.dispose();
     super.dispose();
@@ -72,6 +94,9 @@ class _CreateAnnouncementViewState extends State<CreateAnnouncementView> {
 
   @override
   Widget build(BuildContext context) {
+    final validPriority =
+        _priorities.containsKey(_selectedPriority) ? _selectedPriority : 'normal';
+
     return Scaffold(
       backgroundColor: Colors.grey[100],
       appBar: AppBar(
@@ -86,7 +111,9 @@ class _CreateAnnouncementViewState extends State<CreateAnnouncementView> {
             constraints: const BoxConstraints(maxWidth: 550),
             child: Card(
               elevation: 4,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
               child: Padding(
                 padding: const EdgeInsets.all(32.0),
                 child: Form(
@@ -94,12 +121,20 @@ class _CreateAnnouncementViewState extends State<CreateAnnouncementView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Icon(Icons.campaign_rounded, size: 56, color: Colors.indigo),
+                      const Icon(
+                        Icons.campaign_rounded,
+                        size: 56,
+                        color: Colors.indigo,
+                      ),
                       const SizedBox(height: 16),
                       const Text(
                         'Nuevo Comunicado',
                         textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.indigo),
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.indigo,
+                        ),
                       ),
                       const SizedBox(height: 8),
                       Text(
@@ -108,26 +143,29 @@ class _CreateAnnouncementViewState extends State<CreateAnnouncementView> {
                         style: TextStyle(color: Colors.grey[600], fontSize: 13),
                       ),
                       const SizedBox(height: 28),
-
-                      // Título del Anuncio
                       TextFormField(
                         controller: _titleController,
+                        enabled: !_isLoading,
                         decoration: InputDecoration(
                           labelText: 'Título del Comunicado *',
                           hintText: 'Ej: Mantenimiento de Ascensores',
                           prefixIcon: const Icon(Icons.title),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
-                        validator: (v) => v == null || v.trim().isEmpty ? 'Ingresa el título' : null,
+                        validator: (v) => (v == null || v.trim().isEmpty)
+                            ? 'Ingresa el título'
+                            : null,
                       ),
                       const SizedBox(height: 16),
-
-                      // Selector de Prioridad
                       DropdownButtonFormField<String>(
-                        value: _selectedPriority,
+                        initialValue: validPriority,
                         decoration: InputDecoration(
                           labelText: 'Nivel de Prioridad',
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                           prefixIcon: const Icon(Icons.flag_outlined),
                         ),
                         items: _priorities.entries.map((entry) {
@@ -136,32 +174,39 @@ class _CreateAnnouncementViewState extends State<CreateAnnouncementView> {
                             child: Text(entry.value),
                           );
                         }).toList(),
-                        onChanged: (val) => setState(() => _selectedPriority = val ?? 'normal'),
+                        onChanged: _isLoading
+                            ? null
+                            : (val) {
+                                if (val != null) {
+                                  setState(() => _selectedPriority = val);
+                                }
+                              },
                       ),
                       const SizedBox(height: 16),
-
-                      // Contenido / Mensaje
                       TextFormField(
                         controller: _contentController,
+                        enabled: !_isLoading,
                         maxLines: 5,
                         decoration: InputDecoration(
                           labelText: 'Contenido del Mensaje *',
                           hintText: 'Escribe aquí los detalles del comunicado...',
                           alignLabelWithHint: true,
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
-                        validator: (v) => v == null || v.trim().isEmpty ? 'Ingresa el contenido' : null,
+                        validator: (v) => (v == null || v.trim().isEmpty)
+                            ? 'Ingresa el contenido'
+                            : null,
                       ),
                       const SizedBox(height: 28),
-
-                      // Botón Publicar usando CustomButton
                       CustomButton(
                         text: 'Publicar Comunicado',
                         icon: Icons.send_rounded,
                         backgroundColor: Colors.indigo.shade800,
                         isLoading: _isLoading,
                         height: 48,
-                        onPressed: _publishAnnouncement,
+                        onPressed: _isLoading ? null : _publishAnnouncement,
                       ),
                     ],
                   ),

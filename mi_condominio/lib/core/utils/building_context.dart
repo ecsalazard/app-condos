@@ -7,31 +7,51 @@ class BuildingContext extends ChangeNotifier {
   BuildingContext._internal();
 
   String? _selectedBuildingId;
-  List<Map<String, dynamic>> _buildings = [];
+  List> _buildings = [];
 
   // Propiedades para el Modo Vista Previa de Residente (Superadmin)
   String? _impersonatedUnitId;
   String? _impersonatedUnitLabel;
 
   String? get selectedBuildingId => _selectedBuildingId;
-  List<Map<String, dynamic>> get buildings => _buildings;
+  List> get buildings => _buildings;
+
+  Map<String, dynamic>? get currentBuilding {
+    if (_selectedBuildingId == null) return null;
+    for (final b in _buildings) {
+      if (b['id']?.toString() == _selectedBuildingId) {
+        return b;
+      }
+    }
+    return null;
+  }
 
   String? get impersonatedUnitId => _impersonatedUnitId;
   String? get impersonatedUnitLabel => _impersonatedUnitLabel;
   bool get isImpersonating => _impersonatedUnitId != null;
 
   // Actualiza la lista de edificios disponibles y selecciona el primero por defecto si no hay uno activo
-  void setBuildings(List<Map<String, dynamic>> newBuildings) {
-    _buildings = newBuildings;
+  void setBuildings(List> newBuildings) {
+    final Map<String, Map<String, dynamic>> uniqueById = {};
+    for (final b in newBuildings) {
+      final id = b['id']?.toString();
+      if (id != null && id.isNotEmpty) {
+        uniqueById[id] = b;
+      }
+    }
+    _buildings = uniqueById.values.toList();
+
     if (_buildings.isNotEmpty &&
         (_selectedBuildingId == null ||
             !_buildings.any((b) => b['id'].toString() == _selectedBuildingId))) {
       _selectedBuildingId = _buildings.first['id'].toString();
+    } else if (_buildings.isEmpty) {
+      _selectedBuildingId = null;
     }
     notifyListeners();
   }
 
-  // Cambia manualmente el edificio activo (usado por el selector del Superadmin)
+  // Cambia manualmente el edificio activo (usado por el selector del Admin / Superadmin)
   void setSelectedBuilding(String? buildingId) {
     if (buildingId != null && _selectedBuildingId != buildingId) {
       _selectedBuildingId = buildingId;
@@ -57,24 +77,25 @@ class BuildingContext extends ChangeNotifier {
         .eq('id', user.id)
         .maybeSingle();
 
-    final role = profile?['role'];
+    final role = profile?['role']?.toString();
 
     if (role == 'superadmin') {
       final response = await supabase
           .from('buildings')
           .select('id, name')
           .order('name', ascending: true);
-      setBuildings(List<Map<String, dynamic>>.from(response));
+      setBuildings(List>.from(response));
     } else {
       final response = await supabase
           .from('admin_buildings')
           .select('buildings(id, name)')
           .eq('admin_id', user.id);
 
-      final List<Map<String, dynamic>> userBuildings = [];
-      for (var row in response) {
-        if (row['buildings'] != null) {
-          userBuildings.add(Map<String, dynamic>.from(row['buildings']));
+      final List> userBuildings = [];
+      for (final row in response) {
+        final buildingData = row['buildings'];
+        if (buildingData is Map) {
+          userBuildings.add(Map<String, dynamic>.from(buildingData));
         }
       }
       setBuildings(userBuildings);
@@ -97,7 +118,7 @@ class BuildingContext extends ChangeNotifier {
 
   /// Resuelve de forma segura el building_id y unit_id para cualquier vista de residente.
   /// Prioriza el modo vista previa del Superadmin; si no está activo, lee el perfil real.
-  Future<Map<String, String?>> resolveResidentContext() async {
+  Future> resolveResidentContext() async {
     // 1. Si el superadmin está auditando una unidad específica en el edificio seleccionado
     if (_impersonatedUnitId != null && _selectedBuildingId != null) {
       return {
@@ -126,9 +147,9 @@ class BuildingContext extends ChangeNotifier {
     }
 
     String? unitLabel;
-    if (profile['units'] != null) {
-      final tower = profile['units']['tower'] ?? '';
-      final num = profile['units']['unit_number'] ?? '';
+    if (profile['units'] is Map) {
+      final tower = profile['units']['tower']?.toString() ?? '';
+      final num = profile['units']['unit_number']?.toString() ?? '';
       unitLabel = (tower.isNotEmpty && tower != 'Única') ? '$tower - $num' : num;
     }
 
