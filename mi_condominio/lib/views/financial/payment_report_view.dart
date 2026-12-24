@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../widgets/custom_button.dart';
-import '../../core/utils/building_context.dart'; // 👈 Importamos el contexto unificado
+import '../../core/utils/building_context.dart';
 
 class PaymentReportView extends StatefulWidget {
   const PaymentReportView({super.key});
@@ -15,44 +15,88 @@ class _PaymentReportViewState extends State<PaymentReportView> {
   final _referenceController = TextEditingController();
   final _amountController = TextEditingController();
   final _bankController = TextEditingController();
-  final _dateController = TextEditingController(text: DateTime.now().toIso8601String().split('T')[0]);
+  final _dateController = TextEditingController(
+    text: DateTime.now().toIso8601String().split('T')[0],
+  );
 
   String? _selectedReceiptId;
   String? _selectedPaymentMethod = 'Transferencia Bancaria';
   bool _isLoading = false;
   bool _isLoadingReceipts = true;
+  String? _lastContextKey;
 
   final supabase = Supabase.instance.client;
-  List<Map<String, dynamic>> _pendingReceipts = [];
+  List> _pendingReceipts = [];
 
   final List<String> _paymentMethods = [
     'Transferencia Bancaria',
     'Pago Móvil',
     'Zelle',
     'Efectivo / Divisas',
-    'Otro'
+    'Otro',
   ];
 
   @override
   void initState() {
     super.initState();
     _fetchPendingReceipts();
+    BuildingContext.instance.addListener(_onBuildingContextChanged);
   }
 
-  // 1. Consultar recibos pendientes utilizando el contexto unificado
-  Future<void> _fetchPendingReceipts() async {
-    try {
-      // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
-      final contextData = await BuildingContext.instance.resolveResidentContext();
-      final buildingId = contextData['building_id'];
-      final unitId = contextData['unit_id'];
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onBuildingContextChanged);
+    _referenceController.dispose();
+    _amountController.dispose();
+    _bankController.dispose();
+    _dateController.dispose();
+    super.dispose();
+  }
 
-      if (buildingId == null || unitId == null) {
-        if (mounted) setState(() => _isLoadingReceipts = false);
+  void _onBuildingContextChanged() {
+    if (!mounted) return;
+    _fetchPendingReceipts();
+  }
+
+  double? _parseAmount(String? raw) {
+    if (raw == null) return null;
+    final cleaned = raw.replaceAll(',', '.').trim();
+    if (cleaned.isEmpty) return null;
+    return double.tryParse(cleaned);
+  }
+
+  Future<void> _fetchPendingReceipts() async {
+    if (mounted) {
+      setState(() => _isLoadingReceipts = true);
+    }
+
+    try {
+      final contextData =
+          await BuildingContext.instance.resolveResidentContext();
+      final buildingId = contextData['building_id']?.toString();
+      final unitId = contextData['unit_id']?.toString();
+
+      if (buildingId == null ||
+          buildingId.isEmpty ||
+          unitId == null ||
+          unitId.isEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _lastContextKey = null;
+          _pendingReceipts = [];
+          _selectedReceiptId = null;
+          _isLoadingReceipts = false;
+        });
         return;
       }
 
-      // Consultamos los recibos en estado 'pending' de esta unidad y edificio
+      final currentKey = '$buildingId|$unitId';
+      if (currentKey != _lastContextKey) {
+        _selectedReceiptId = null;
+        _amountController.clear();
+        _lastContextKey = currentKey;
+      }
+
       final response = await supabase
           .from('receipts')
           .select()
@@ -63,25 +107,53 @@ class _PaymentReportViewState extends State<PaymentReportView> {
 
       if (!mounted) return;
 
+      final receipts = (response as List)
+          .map((row) => Map<String, dynamic>.from(row))
+          .where((r) => (r['id']?.toString() ?? '').isNotEmpty)
+          .toList();
+
+      final stillExists = _selectedReceiptId != null &&
+          receipts.any((r) => r['id'].toString() == _selectedReceiptId);
+
       setState(() {
-        _pendingReceipts = List<Map<String, dynamic>>.from(response);
+        _pendingReceipts = receipts;
+        if (!stillExists) {
+          _selectedReceiptId = null;
+        }
         _isLoadingReceipts = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoadingReceipts = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error al cargar recibos: $e'), backgroundColor: Colors.red),
+        SnackBar(
+          content: Text('Error al cargar recibos: $e'),
+          backgroundColor: Colors.red,
+        ),
       );
     }
   }
 
-  // 2. Registrar el reporte de pago en Supabase usando el contexto unificado
   Future<void> _submitPaymentReport() async {
     if (!_formKey.currentState!.validate()) return;
-    if (_selectedReceiptId == null) {
+
+    if (_selectedReceiptId == null || _selectedReceiptId!.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Por favor, selecciona un recibo a pagar'), backgroundColor: Colors.orange),
+        const SnackBar(
+          content: Text('Por favor, selecciona un recibo a pagar'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    final parsedAmount = _parseAmount(_amountController.text);
+    if (parsedAmount == null || parsedAmount <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Ingresa un monto válido mayor a 0'),
+          backgroundColor: Colors.orange,
+        ),
       );
       return;
     }
@@ -89,29 +161,30 @@ class _PaymentReportViewState extends State<PaymentReportView> {
     setState(() => _isLoading = true);
 
     try {
-      // Obtenemos el contexto unificado
-      final contextData = await BuildingContext.instance.resolveResidentContext();
-      final buildingId = contextData['building_id'];
-      final unitId = contextData['unit_id'];
+      final contextData =
+          await BuildingContext.instance.resolveResidentContext();
+      final buildingId = contextData['building_id']?.toString();
+      final unitId = contextData['unit_id']?.toString();
 
-      if (buildingId == null || unitId == null) {
+      if (buildingId == null ||
+          buildingId.isEmpty ||
+          unitId == null ||
+          unitId.isEmpty) {
         throw 'No se pudo resolver el contexto del edificio o unidad.';
       }
 
-      // Insertamos el reporte en la tabla 'payments'
       await supabase.from('payments').insert({
         'building_id': buildingId,
         'unit_id': unitId,
         'receipt_id': _selectedReceiptId,
-        'payment_method': _selectedPaymentMethod,
+        'payment_method': _selectedPaymentMethod ?? 'Transferencia Bancaria',
         'bank_name': _bankController.text.trim(),
         'reference_number': _referenceController.text.trim(),
-        'amount': double.parse(_amountController.text.trim()),
+        'amount': parsedAmount,
         'payment_date': _dateController.text.trim(),
-        'status': 'under_review', // Estado inicial para revisión del administrador
+        'status': 'under_review',
       });
 
-      // Actualizar el estado del recibo a 'under_review'
       await supabase
           .from('receipts')
           .update({'status': 'under_review'})
@@ -121,7 +194,9 @@ class _PaymentReportViewState extends State<PaymentReportView> {
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text('¡Reporte de pago enviado con éxito! Pendiente de aprobación.'),
+          content: const Text(
+            '¡Reporte de pago enviado con éxito! Pendiente de aprobación.',
+          ),
           backgroundColor: Colors.green.shade700,
         ),
       );
@@ -130,7 +205,10 @@ class _PaymentReportViewState extends State<PaymentReportView> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error al enviar reporte: $e'), backgroundColor: Colors.red.shade700),
+        SnackBar(
+          content: Text('Error al enviar reporte: $e'),
+          backgroundColor: Colors.red.shade700,
+        ),
       );
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -138,16 +216,14 @@ class _PaymentReportViewState extends State<PaymentReportView> {
   }
 
   @override
-  void dispose() {
-    _referenceController.dispose();
-    _amountController.dispose();
-    _bankController.dispose();
-    _dateController.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
+    final validSelectedReceiptId = (_selectedReceiptId != null &&
+            _pendingReceipts.any(
+              (r) => r['id'].toString() == _selectedReceiptId,
+            ))
+        ? _selectedReceiptId
+        : null;
+
     return Scaffold(
       backgroundColor: Colors.grey[100],
       appBar: AppBar(
@@ -164,7 +240,9 @@ class _PaymentReportViewState extends State<PaymentReportView> {
                   constraints: const BoxConstraints(maxWidth: 550),
                   child: Card(
                     elevation: 4,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
                     child: Padding(
                       padding: const EdgeInsets.all(32.0),
                       child: Form(
@@ -172,119 +250,179 @@ class _PaymentReportViewState extends State<PaymentReportView> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const Icon(Icons.payment_rounded, size: 56, color: Colors.indigo),
+                            const Icon(
+                              Icons.payment_rounded,
+                              size: 56,
+                              color: Colors.indigo,
+                            ),
                             const SizedBox(height: 16),
                             const Text(
                               'Formulario de Notificación de Pago',
                               textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.indigo),
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.indigo,
+                              ),
                             ),
                             const SizedBox(height: 8),
                             Text(
                               'Ingresa los datos de tu transferencia o depósito para que el administrador lo valide.',
                               textAlign: TextAlign.center,
-                              style: TextStyle(color: Colors.grey[600], fontSize: 13),
+                              style: TextStyle(
+                                color: Colors.grey[600],
+                                fontSize: 13,
+                              ),
                             ),
                             const SizedBox(height: 28),
-
-                            // Selector de Recibo Pendiente
                             _pendingReceipts.isEmpty
                                 ? Container(
                                     padding: const EdgeInsets.all(16),
                                     decoration: BoxDecoration(
                                       color: Colors.amber.shade50,
                                       borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(color: Colors.amber.shade200),
+                                      border: Border.all(
+                                        color: Colors.amber.shade200,
+                                      ),
                                     ),
                                     child: Text(
                                       'No tienes recibos pendientes por pagar en este momento.',
                                       textAlign: TextAlign.center,
-                                      style: TextStyle(color: Colors.amber.shade800, fontWeight: FontWeight.w500),
+                                      style: TextStyle(
+                                        color: Colors.amber.shade800,
+                                        fontWeight: FontWeight.w500,
+                                      ),
                                     ),
                                   )
                                 : DropdownButtonFormField<String>(
-                                    value: _selectedReceiptId,
+                                    value: validSelectedReceiptId,
                                     decoration: InputDecoration(
                                       labelText: 'Seleccionar Recibo *',
-                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                                      prefixIcon: const Icon(Icons.receipt_long),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      prefixIcon:
+                                          const Icon(Icons.receipt_long),
                                     ),
                                     items: _pendingReceipts.map((receipt) {
+                                      final id = receipt['id'].toString();
+                                      final period =
+                                          (receipt['period'] ?? 'N/A')
+                                              .toString();
+                                      final amount =
+                                          (receipt['amount'] ?? '0').toString();
                                       return DropdownMenuItem<String>(
-                                        value: receipt['id'],
+                                        value: id,
                                         child: Text(
-                                          'Período: ${receipt['period']} - \$${receipt['amount']}',
+                                          'Período: $period - \$$amount',
                                           style: const TextStyle(fontSize: 14),
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                       );
                                     }).toList(),
                                     onChanged: (value) {
                                       setState(() {
                                         _selectedReceiptId = value;
-                                        final receipt = _pendingReceipts.firstWhere((r) => r['id'] == value);
-                                        _amountController.text = receipt['amount'].toString();
+                                        if (value != null) {
+                                          final receipt =
+                                              _pendingReceipts.firstWhere(
+                                            (r) => r['id'].toString() == value,
+                                          );
+                                          _amountController.text =
+                                              (receipt['amount'] ?? '')
+                                                  .toString();
+                                        }
                                       });
                                     },
-                                    validator: (v) => v == null ? 'Selecciona un recibo' : null,
+                                    validator: (v) =>
+                                        (v == null || v.isEmpty)
+                                            ? 'Selecciona un recibo'
+                                            : null,
                                   ),
                             const SizedBox(height: 16),
-
-                            // Método de Pago
                             DropdownButtonFormField<String>(
                               value: _selectedPaymentMethod,
                               decoration: InputDecoration(
                                 labelText: 'Método de Pago *',
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                                prefixIcon: const Icon(Icons.account_balance_wallet_outlined),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                prefixIcon: const Icon(
+                                  Icons.account_balance_wallet_outlined,
+                                ),
                               ),
                               items: _paymentMethods.map((method) {
-                                return DropdownMenuItem(value: method, child: Text(method));
+                                return DropdownMenuItem(
+                                  value: method,
+                                  child: Text(method),
+                                );
                               }).toList(),
-                              onChanged: (value) => setState(() => _selectedPaymentMethod = value),
+                              onChanged: (value) => setState(
+                                () => _selectedPaymentMethod = value,
+                              ),
                             ),
                             const SizedBox(height: 16),
-
-                            // Banco Emisor / Receptor
                             TextFormField(
                               controller: _bankController,
                               decoration: InputDecoration(
                                 labelText: 'Banco Emisor / Destino *',
                                 hintText: 'Ej: Banco Mercantil / Zelle',
                                 prefixIcon: const Icon(Icons.account_balance),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
                               ),
-                              validator: (v) => v == null || v.trim().isEmpty ? 'Ingresa el banco' : null,
+                              validator: (v) =>
+                                  (v == null || v.trim().isEmpty)
+                                      ? 'Ingresa el banco'
+                                      : null,
                             ),
                             const SizedBox(height: 16),
-
-                            // Número de Referencia
                             TextFormField(
                               controller: _referenceController,
                               decoration: InputDecoration(
                                 labelText: 'Número de Referencia *',
-                                hintText: 'Ej: 00123456 o último 4 dígitos',
-                                prefixIcon: const Icon(Icons.confirmation_number_outlined),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                hintText:
+                                    'Ej: 00123456 o último 4 dígitos',
+                                prefixIcon: const Icon(
+                                  Icons.confirmation_number_outlined,
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
                               ),
-                              validator: (v) => v == null || v.trim().isEmpty ? 'Ingresa la referencia' : null,
+                              validator: (v) =>
+                                  (v == null || v.trim().isEmpty)
+                                      ? 'Ingresa la referencia'
+                                      : null,
                             ),
                             const SizedBox(height: 16),
-
-                            // Monto Pagado y Fecha en fila
                             Row(
                               children: [
                                 Expanded(
                                   flex: 3,
                                   child: TextFormField(
                                     controller: _amountController,
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
                                     decoration: InputDecoration(
                                       labelText: 'Monto Pagado (\$)*',
                                       hintText: '0.00',
-                                      prefixIcon: const Icon(Icons.attach_money),
-                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                      prefixIcon:
+                                          const Icon(Icons.attach_money),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
                                     ),
-                                    validator: (v) => v == null || v.isEmpty ? 'Ingresa el monto' : null,
+                                    validator: (v) {
+                                      final parsed = _parseAmount(v);
+                                      if (parsed == null || parsed <= 0) {
+                                        return 'Monto inválido';
+                                      }
+                                      return null;
+                                    },
                                   ),
                                 ),
                                 const SizedBox(width: 12),
@@ -295,28 +433,33 @@ class _PaymentReportViewState extends State<PaymentReportView> {
                                     decoration: InputDecoration(
                                       labelText: 'Fecha de Pago *',
                                       hintText: 'AAAA-MM-DD',
-                                      prefixIcon: const Icon(Icons.calendar_today),
-                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                      prefixIcon:
+                                          const Icon(Icons.calendar_today),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
                                     ),
-                                    validator: (v) => v == null || v.isEmpty ? 'Requerido' : null,
+                                    validator: (v) =>
+                                        (v == null || v.trim().isEmpty)
+                                            ? 'Requerido'
+                                            : null,
                                   ),
                                 ),
                               ],
                             ),
                             const SizedBox(height: 28),
-
-                            // Botón de Enviar usando CustomButton
                             CustomButton(
                               text: 'Enviar Reporte de Pago',
                               icon: Icons.send_rounded,
-                              backgroundColor: _pendingReceipts.isEmpty ? Colors.grey : Colors.indigo.shade800,
+                              backgroundColor: _pendingReceipts.isEmpty
+                                  ? Colors.grey
+                                  : Colors.indigo.shade800,
                               isLoading: _isLoading,
                               height: 48,
-                              onPressed: () {
-                                if (_pendingReceipts.isNotEmpty) {
-                                  _submitPaymentReport();
-                                }
-                              },
+                              onPressed:
+                                  (_isLoading || _pendingReceipts.isEmpty)
+                                      ? null
+                                      : _submitPaymentReport,
                             ),
                           ],
                         ),

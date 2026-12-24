@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/payment_model.dart';
 import '../../widgets/custom_button.dart';
-import '../../core/utils/building_context.dart'; // 👈 Importamos el gestor global de edificios
+import '../../core/utils/building_context.dart';
 
 class AdminLedgerView extends StatefulWidget {
   const AdminLedgerView({super.key});
@@ -14,14 +14,14 @@ class AdminLedgerView extends StatefulWidget {
 class _AdminLedgerViewState extends State<AdminLedgerView> {
   final supabase = Supabase.instance.client;
   late Future<List<PaymentModel>> _ledgerFuture;
+  String? _lastBuildingId;
   bool _isProcessing = false;
 
   @override
   void initState() {
     super.initState();
+    _lastBuildingId = BuildingContext.instance.selectedBuildingId;
     _ledgerFuture = _fetchLedgerPayments();
-
-    // Escuchamos cambios en el selector global de edificios
     BuildingContext.instance.addListener(_onBuildingChanged);
   }
 
@@ -32,32 +32,36 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
   }
 
   void _onBuildingChanged() {
-    if (mounted) {
+    final currentBuildingId = BuildingContext.instance.selectedBuildingId;
+    if (mounted && currentBuildingId != _lastBuildingId) {
+      _lastBuildingId = currentBuildingId;
       _refreshLedger();
     }
   }
 
-  // Consulta real de pagos en revisión desde Supabase filtrando por edificio activo
   Future<List<PaymentModel>> _fetchLedgerPayments() async {
     final buildingId = BuildingContext.instance.selectedBuildingId;
-    if (buildingId == null) return [];
+    if (buildingId == null || buildingId.isEmpty) return [];
 
     final response = await supabase
         .from('payments')
         .select('''
           *,
-          units (tower, unit_number, owner_name),
+          units (tower, unit_number),
           receipts (period, amount)
         ''')
         .eq('building_id', buildingId)
         .eq('status', 'under_review')
         .order('created_at', ascending: true);
 
-    return (response as List).map((json) => PaymentModel.fromJson(json)).toList();
+    return (response as List)
+        .map((json) => PaymentModel.fromJson(Map<String, dynamic>.from(json)))
+        .toList();
   }
 
   void _refreshLedger() {
     setState(() {
+      _lastBuildingId = BuildingContext.instance.selectedBuildingId;
       _ledgerFuture = _fetchLedgerPayments();
     });
   }
@@ -70,17 +74,17 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
     setState(() => _isProcessing = true);
 
     try {
-      // 1. Actualizamos el estado del pago
       await supabase
           .from('payments')
           .update({'status': isApproved ? 'approved' : 'rejected'})
           .eq('id', paymentId);
 
-      // 2. Actualizamos el recibo asociado
-      await supabase
-          .from('receipts')
-          .update({'status': isApproved ? 'paid' : 'pending'})
-          .eq('id', receiptId);
+      if (receiptId.isNotEmpty) {
+        await supabase
+            .from('receipts')
+            .update({'status': isApproved ? 'paid' : 'pending'})
+            .eq('id', receiptId);
+      }
 
       if (!mounted) return;
 
@@ -91,7 +95,8 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                 ? '¡Pago aprobado con éxito! Recibo marcado como pagado.'
                 : 'Pago rechazado. El recibo regresó a estado pendiente.',
           ),
-          backgroundColor: isApproved ? Colors.green.shade700 : Colors.orange.shade800,
+          backgroundColor:
+              isApproved ? Colors.green.shade700 : Colors.orange.shade800,
         ),
       );
 
@@ -140,7 +145,10 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                   children: [
                     Icon(Icons.insert_drive_file, size: 48, color: Colors.indigo),
                     SizedBox(height: 8),
-                    Text('Vista previa del comprobante adjunto', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                    Text(
+                      'Vista previa del comprobante adjunto',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
                   ],
                 ),
               ),
@@ -153,7 +161,10 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
             child: const Text('Cerrar'),
           ),
           ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.green,
+              foregroundColor: Colors.white,
+            ),
             onPressed: () {
               Navigator.pop(context);
               _processPayment(
@@ -195,7 +206,13 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
 
           if (snapshot.hasError) {
             return Center(
-              child: Text('Error al cargar pagos pendientes: ${snapshot.error}'),
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Text(
+                  'Error al cargar pagos pendientes: ${snapshot.error}',
+                  textAlign: TextAlign.center,
+                ),
+              ),
             );
           }
 
@@ -210,7 +227,11 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                   const SizedBox(height: 16),
                   const Text(
                     '¡No hay pagos pendientes por verificar en este edificio!',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey,
+                    ),
                   ),
                 ],
               ),
@@ -227,7 +248,9 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                 return Card(
                   elevation: 2,
                   margin: const EdgeInsets.only(bottom: 16),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                   child: Padding(
                     padding: const EdgeInsets.all(16.0),
                     child: Column(
@@ -245,7 +268,10 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                               ),
                             ),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
                               decoration: BoxDecoration(
                                 color: Colors.orange.withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(12),
@@ -253,21 +279,38 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                               ),
                               child: const Text(
                                 'En Verificación',
-                                style: TextStyle(color: Colors.orange, fontSize: 12, fontWeight: FontWeight.bold),
+                                style: TextStyle(
+                                  color: Colors.orange,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
                             ),
                           ],
                         ),
                         const SizedBox(height: 4),
-                        Text('Propietario: ${payment.ownerName}', style: TextStyle(color: Colors.grey[700], fontSize: 13)),
+                        Text(
+                          'Propietario: ${payment.ownerName}',
+                          style: TextStyle(
+                            color: Colors.grey[700],
+                            fontSize: 13,
+                          ),
+                        ),
                         const Divider(height: 24),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text('Periodo: ${payment.receiptPeriod}', style: const TextStyle(fontWeight: FontWeight.w500)),
+                            Text(
+                              'Periodo: ${payment.receiptPeriod}',
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w500),
+                            ),
                             Text(
                               '\$${payment.amount.toStringAsFixed(2)} USD',
-                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ],
                         ),
@@ -275,8 +318,17 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text('Referencia: ${payment.referenceNumber}', style: TextStyle(color: Colors.grey[700])),
-                            Text('Fecha: ${payment.paymentDate}', style: TextStyle(color: Colors.grey[700], fontSize: 12)),
+                            Text(
+                              'Referencia: ${payment.referenceNumber}',
+                              style: TextStyle(color: Colors.grey[700]),
+                            ),
+                            Text(
+                              'Fecha: ${payment.paymentDate}',
+                              style: TextStyle(
+                                color: Colors.grey[700],
+                                fontSize: 12,
+                              ),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 16),
@@ -288,7 +340,9 @@ class _AdminLedgerViewState extends State<AdminLedgerView> {
                                 icon: const Icon(Icons.receipt_long, size: 16),
                                 label: const Text('Ver Comprobante'),
                                 style: OutlinedButton.styleFrom(
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
                                 ),
                               ),
                             ),

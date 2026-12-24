@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/package_model.dart';
-import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor de contexto global
+import '../../core/utils/building_context.dart';
 import '../admin/register_package_view.dart';
 
 class PackagesView extends StatefulWidget {
@@ -14,50 +14,75 @@ class PackagesView extends StatefulWidget {
 class _PackagesViewState extends State<PackagesView> {
   final supabase = Supabase.instance.client;
   bool _isAdmin = false;
+  bool _isPreviewMode = false;
   late Future<List<PackageModel>> _packagesFuture;
 
   @override
   void initState() {
     super.initState();
     _packagesFuture = _fetchPackages();
+    BuildingContext.instance.addListener(_onContextChanged);
+  }
+
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onContextChanged);
+    super.dispose();
+  }
+
+  void _onContextChanged() {
+    if (!mounted) return;
+    setState(() {
+      _packagesFuture = _fetchPackages();
+    });
   }
 
   Future<List<PackageModel>> _fetchPackages() async {
     final user = supabase.auth.currentUser;
     if (user == null) return [];
 
-    // Verificamos si el usuario es admin/superadmin real
     final profile = await supabase
         .from('profiles')
         .select('role')
         .eq('id', user.id)
         .maybeSingle();
 
-    final userRole = profile?['role'];
-    _isAdmin = (userRole == 'admin' || userRole == 'superadmin');
+    final userRole = profile?['role']?.toString();
+    final isAdminRole = (userRole == 'admin' || userRole == 'superadmin');
 
-    // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
     final contextData = await BuildingContext.instance.resolveResidentContext();
-    final buildingId = contextData['building_id'];
-    final unitId = contextData['unit_id'];
-    final isPreview = contextData['is_preview'] == 'true';
+    final buildingId = contextData['building_id']?.toString();
+    final unitId = contextData['unit_id']?.toString();
+    final isPreview = contextData['is_preview']?.toString() == 'true';
 
-    if (buildingId == null) return [];
+    if (mounted) {
+      setState(() {
+        _isAdmin = isAdminRole;
+        _isPreviewMode = isPreview;
+      });
+    } else {
+      _isAdmin = isAdminRole;
+      _isPreviewMode = isPreview;
+    }
 
-    // Construimos la consulta con join a 'units' para mostrar el número de apto
+    if (buildingId == null || buildingId.isEmpty) return [];
+
     var query = supabase
         .from('packages')
         .select('*, units(tower, unit_number)')
         .eq('building_id', buildingId);
 
-    // Si es un residente real o el superadmin está en Modo Vista Previa, filtramos solo su apartamento
-    if (!(_isAdmin && !isPreview) && unitId != null) {
+    if (!(isAdminRole && !isPreview) &&
+        unitId != null &&
+        unitId.isNotEmpty) {
       query = query.eq('unit_id', unitId);
     }
 
     final response = await query.order('received_at', ascending: false);
 
-    return (response as List).map((json) => PackageModel.fromJson(json)).toList();
+    return (response as List)
+        .map((json) => PackageModel.fromJson(Map<String, dynamic>.from(json)))
+        .toList();
   }
 
   Future<void> _markAsDelivered(String packageId) async {
@@ -67,24 +92,32 @@ class _PackagesViewState extends State<PackagesView> {
         'delivered_at': DateTime.now().toIso8601String(),
       }).eq('id', packageId);
 
+      if (!mounted) return;
       setState(() {
         _packagesFuture = _fetchPackages();
       });
 
-      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Paquete marcado como entregado'), backgroundColor: Colors.green),
+        const SnackBar(
+          content: Text('Paquete marcado como entregado'),
+          backgroundColor: Colors.green,
+        ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error al actualizar: $e'), backgroundColor: Colors.red),
+        SnackBar(
+          content: Text('Error al actualizar: $e'),
+          backgroundColor: Colors.red,
+        ),
       );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final canManagePackages = _isAdmin && !_isPreviewMode;
+
     return Scaffold(
       backgroundColor: Colors.grey[100],
       appBar: AppBar(
@@ -95,12 +128,14 @@ class _PackagesViewState extends State<PackagesView> {
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Actualizar paquetes',
-            onPressed: () => setState(() => _packagesFuture = _fetchPackages()),
+            onPressed: () {
+              if (!mounted) return;
+              setState(() => _packagesFuture = _fetchPackages());
+            },
           ),
         ],
       ),
-      // Si es admin real (y no está en modo vista previa), mostramos botón para registrar nueva encomienda
-      floatingActionButton: _isAdmin
+      floatingActionButton: canManagePackages
           ? FloatingActionButton.extended(
               backgroundColor: Colors.indigo.shade800,
               foregroundColor: Colors.white,
@@ -111,6 +146,7 @@ class _PackagesViewState extends State<PackagesView> {
                   context,
                   MaterialPageRoute(builder: (_) => const RegisterPackageView()),
                 );
+                if (!mounted) return;
                 setState(() => _packagesFuture = _fetchPackages());
               },
             )
@@ -123,7 +159,15 @@ class _PackagesViewState extends State<PackagesView> {
           }
 
           if (snapshot.hasError) {
-            return Center(child: Text('Error: ${snapshot.error}'));
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Text(
+                  'Error: ${snapshot.error}',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            );
           }
 
           final packages = snapshot.data ?? [];
@@ -133,9 +177,16 @@ class _PackagesViewState extends State<PackagesView> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.inventory_2_outlined, size: 64, color: Colors.grey[400]),
+                  Icon(
+                    Icons.inventory_2_outlined,
+                    size: 64,
+                    color: Colors.grey[400],
+                  ),
                   const SizedBox(height: 16),
-                  const Text('No hay paquetes registrados.', style: TextStyle(color: Colors.grey, fontSize: 16)),
+                  const Text(
+                    'No hay paquetes registrados.',
+                    style: TextStyle(color: Colors.grey, fontSize: 16),
+                  ),
                 ],
               ),
             );
@@ -146,12 +197,14 @@ class _PackagesViewState extends State<PackagesView> {
             itemCount: packages.length,
             itemBuilder: (context, index) {
               final pkg = packages[index];
-              final isPending = pkg.status == 'pending';
+              final isPending = pkg.status.trim().toLowerCase() == 'pending';
 
               return Card(
                 elevation: 2,
                 margin: const EdgeInsets.only(bottom: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
                 child: Padding(
                   padding: const EdgeInsets.all(16.0),
                   child: Column(
@@ -164,26 +217,40 @@ class _PackagesViewState extends State<PackagesView> {
                             children: [
                               Icon(
                                 Icons.local_shipping_rounded,
-                                color: isPending ? Colors.orange.shade800 : Colors.green.shade700,
+                                color: isPending
+                                    ? Colors.orange.shade800
+                                    : Colors.green.shade700,
                               ),
                               const SizedBox(width: 8),
                               Text(
                                 pkg.courier,
-                                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
                             ],
                           ),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
                             decoration: BoxDecoration(
-                              color: isPending ? Colors.orange.shade50 : Colors.green.shade50,
+                              color: isPending
+                                  ? Colors.orange.shade50
+                                  : Colors.green.shade50,
                               borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: isPending ? Colors.orange : Colors.green),
+                              border: Border.all(
+                                color: isPending ? Colors.orange : Colors.green,
+                              ),
                             ),
                             child: Text(
                               isPending ? 'EN CONSERJERÍA' : 'ENTREGADO',
                               style: TextStyle(
-                                color: isPending ? Colors.orange.shade900 : Colors.green.shade800,
+                                color: isPending
+                                    ? Colors.orange.shade900
+                                    : Colors.green.shade800,
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -197,28 +264,57 @@ class _PackagesViewState extends State<PackagesView> {
                           padding: const EdgeInsets.only(bottom: 4),
                           child: Text(
                             'Destinatario: ${pkg.unitNumber}',
-                            style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: Colors.indigo,
+                            ),
                           ),
                         ),
-                      Text('Descripción: ${pkg.description}', style: const TextStyle(fontSize: 14)),
-                      if (pkg.trackingCode != null && pkg.trackingCode!.isNotEmpty)
-                        Text('Guía: ${pkg.trackingCode}', style: TextStyle(color: Colors.grey[600], fontSize: 13)),
+                      Text(
+                        'Descripción: ${pkg.description}',
+                        style: const TextStyle(fontSize: 14),
+                      ),
+                      if (pkg.trackingCode != null &&
+                          pkg.trackingCode!.isNotEmpty)
+                        Text(
+                          'Guía: ${pkg.trackingCode}',
+                          style: TextStyle(
+                            color: Colors.grey[600],
+                            fontSize: 13,
+                          ),
+                        ),
                       const SizedBox(height: 8),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
                             'Recibido: ${pkg.receivedAt.split('T')[0]}',
-                            style: TextStyle(color: Colors.grey[500], fontSize: 12),
+                            style: TextStyle(
+                              color: Colors.grey[500],
+                              fontSize: 12,
+                            ),
                           ),
-                          if (_isAdmin && isPending)
+                          if (canManagePackages && isPending)
                             ElevatedButton.icon(
                               onPressed: () => _markAsDelivered(pkg.id),
-                              icon: const Icon(Icons.check, size: 16, color: Colors.white),
-                              label: const Text('Entregar', style: TextStyle(color: Colors.white, fontSize: 12)),
+                              icon: const Icon(
+                                Icons.check,
+                                size: 16,
+                                color: Colors.white,
+                              ),
+                              label: const Text(
+                                'Entregar',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                ),
+                              ),
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: Colors.green.shade700,
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                ),
                               ),
                             ),
                         ],

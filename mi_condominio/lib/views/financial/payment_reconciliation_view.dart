@@ -2,26 +2,27 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/payment_model.dart';
 import '../../widgets/custom_button.dart';
-import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
+import '../../core/utils/building_context.dart';
 
 class PaymentReconciliationView extends StatefulWidget {
   const PaymentReconciliationView({super.key});
 
   @override
-  State<PaymentReconciliationView> createState() => _PaymentReconciliationViewState();
+  State<PaymentReconciliationView> createState() =>
+      _PaymentReconciliationViewState();
 }
 
 class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
   final supabase = Supabase.instance.client;
   late Future<List<PaymentModel>> _paymentsFuture;
+  String? _lastBuildingId;
   bool _isProcessing = false;
 
   @override
   void initState() {
     super.initState();
+    _lastBuildingId = BuildingContext.instance.selectedBuildingId;
     _paymentsFuture = _fetchPendingPayments();
-
-    // Escuchamos si el superadmin cambia de edificio arriba para recargar automáticamente
     BuildingContext.instance.addListener(_onBuildingChanged);
   }
 
@@ -32,37 +33,40 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
   }
 
   void _onBuildingChanged() {
-    if (mounted) {
+    final currentBuildingId = BuildingContext.instance.selectedBuildingId;
+    if (mounted && currentBuildingId != _lastBuildingId) {
+      _lastBuildingId = currentBuildingId;
       _refreshPayments();
     }
   }
 
-  // Consultar pagos en revisión utilizando el building_id activo del contexto global
   Future<List<PaymentModel>> _fetchPendingPayments() async {
     final buildingId = BuildingContext.instance.selectedBuildingId;
-    if (buildingId == null) return [];
+    if (buildingId == null || buildingId.isEmpty) return [];
 
     final response = await supabase
         .from('payments')
         .select('''
           *,
-          units (tower, unit_number, owner_name),
+          units (tower, unit_number),
           receipts (period, amount)
         ''')
         .eq('building_id', buildingId)
         .eq('status', 'under_review')
         .order('created_at', ascending: true);
 
-    return (response as List).map((json) => PaymentModel.fromJson(json)).toList();
+    return (response as List)
+        .map((json) => PaymentModel.fromJson(Map<String, dynamic>.from(json)))
+        .toList();
   }
 
   void _refreshPayments() {
     setState(() {
+      _lastBuildingId = BuildingContext.instance.selectedBuildingId;
       _paymentsFuture = _fetchPendingPayments();
     });
   }
 
-  // Aprobar o Rechazar el pago reportado
   Future<void> _processPayment({
     required String paymentId,
     required String receiptId,
@@ -71,17 +75,17 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
     setState(() => _isProcessing = true);
 
     try {
-      // 1. Actualizamos el estado del registro en la tabla 'payments'
       await supabase
           .from('payments')
           .update({'status': isApproved ? 'approved' : 'rejected'})
           .eq('id', paymentId);
 
-      // 2. Actualizamos el estado del recibo asociado ('paid' si se aprueba, 'pending' si se rechaza)
-      await supabase
-          .from('receipts')
-          .update({'status': isApproved ? 'paid' : 'pending'})
-          .eq('id', receiptId);
+      if (receiptId.isNotEmpty) {
+        await supabase
+            .from('receipts')
+            .update({'status': isApproved ? 'paid' : 'pending'})
+            .eq('id', receiptId);
+      }
 
       if (!mounted) return;
 
@@ -92,7 +96,8 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
                 ? '¡Pago aprobado con éxito! Recibo marcado como pagado.'
                 : 'Pago rechazado. El recibo regresó a estado pendiente.',
           ),
-          backgroundColor: isApproved ? Colors.green.shade700 : Colors.orange.shade800,
+          backgroundColor:
+              isApproved ? Colors.green.shade700 : Colors.orange.shade800,
         ),
       );
 
@@ -138,7 +143,13 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
 
               if (snapshot.hasError) {
                 return Center(
-                  child: Text('Error al cargar pagos: ${snapshot.error}'),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16.0),
+                    child: Text(
+                      'Error al cargar pagos: ${snapshot.error}',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                 );
               }
 
@@ -149,7 +160,11 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.verified_outlined, size: 64, color: Colors.grey[400]),
+                      Icon(
+                        Icons.verified_outlined,
+                        size: 64,
+                        color: Colors.grey[400],
+                      ),
                       const SizedBox(height: 16),
                       const Text(
                         'No hay pagos pendientes por conciliar.',
@@ -191,7 +206,10 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
                                   ),
                                 ),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 4,
+                                  ),
                                   decoration: BoxDecoration(
                                     color: Colors.teal.shade50,
                                     borderRadius: BorderRadius.circular(20),
@@ -210,13 +228,22 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
                             const SizedBox(height: 4),
                             Text(
                               'Propietario: ${payment.ownerName} • Recibo: ${payment.receiptPeriod}',
-                              style: TextStyle(color: Colors.grey[700], fontSize: 13),
+                              style: TextStyle(
+                                color: Colors.grey[700],
+                                fontSize: 13,
+                              ),
                             ),
                             const Divider(height: 24),
                             _buildDetailRow('Método:', payment.paymentMethod),
                             _buildDetailRow('Banco:', payment.bankName),
-                            _buildDetailRow('Referencia:', payment.referenceNumber),
-                            _buildDetailRow('Fecha de Pago:', payment.paymentDate),
+                            _buildDetailRow(
+                              'Referencia:',
+                              payment.referenceNumber,
+                            ),
+                            _buildDetailRow(
+                              'Fecha de Pago:',
+                              payment.paymentDate,
+                            ),
                             const SizedBox(height: 20),
                             Row(
                               children: [
@@ -227,11 +254,13 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
                                     backgroundColor: Colors.red.shade700,
                                     isLoading: _isProcessing,
                                     height: 42,
-                                    onPressed: () => _processPayment(
-                                      paymentId: payment.id,
-                                      receiptId: payment.receiptId,
-                                      isApproved: false,
-                                    ),
+                                    onPressed: _isProcessing
+                                        ? null
+                                        : () => _processPayment(
+                                              paymentId: payment.id,
+                                              receiptId: payment.receiptId,
+                                              isApproved: false,
+                                            ),
                                   ),
                                 ),
                                 const SizedBox(width: 12),
@@ -242,11 +271,13 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
                                     backgroundColor: Colors.green.shade700,
                                     isLoading: _isProcessing,
                                     height: 42,
-                                    onPressed: () => _processPayment(
-                                      paymentId: payment.id,
-                                      receiptId: payment.receiptId,
-                                      isApproved: true,
-                                    ),
+                                    onPressed: _isProcessing
+                                        ? null
+                                        : () => _processPayment(
+                                              paymentId: payment.id,
+                                              receiptId: payment.receiptId,
+                                              isApproved: true,
+                                            ),
                                   ),
                                 ),
                               ],
@@ -274,7 +305,11 @@ class _PaymentReconciliationViewState extends State<PaymentReconciliationView> {
             width: 120,
             child: Text(
               label,
-              style: TextStyle(fontWeight: FontWeight.w600, color: Colors.grey[600], fontSize: 13),
+              style: TextStyle(
+                fontWeight: FontWeight.w600,
+                color: Colors.grey[600],
+                fontSize: 13,
+              ),
             ),
           ),
           Expanded(

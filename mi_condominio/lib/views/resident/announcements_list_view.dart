@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/announcement_model.dart';
-import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor de contexto global
+import '../../core/utils/building_context.dart';
 
 class AnnouncementsListView extends StatefulWidget {
   const AnnouncementsListView({super.key});
@@ -18,14 +18,25 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
   void initState() {
     super.initState();
     _announcementsFuture = _fetchAnnouncements();
+    BuildingContext.instance.addListener(_onContextChanged);
+  }
+
+  @override
+  void dispose() {
+    BuildingContext.instance.removeListener(_onContextChanged);
+    super.dispose();
+  }
+
+  void _onContextChanged() {
+    if (!mounted) return;
+    _refreshAnnouncements();
   }
 
   Future<List<AnnouncementModel>> _fetchAnnouncements() async {
-    // Obtenemos el contexto unificado (soporta residente real y vista previa de superadmin)
     final contextData = await BuildingContext.instance.resolveResidentContext();
-    final buildingId = contextData['building_id'];
+    final buildingId = contextData['building_id']?.toString();
 
-    if (buildingId == null) return [];
+    if (buildingId == null || buildingId.isEmpty) return [];
 
     final response = await supabase
         .from('announcements')
@@ -33,20 +44,27 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
         .eq('building_id', buildingId)
         .order('created_at', ascending: false);
 
-    return (response as List).map((json) => AnnouncementModel.fromJson(json)).toList();
+    return (response as List)
+        .map(
+          (json) => AnnouncementModel.fromJson(Map<String, dynamic>.from(json)),
+        )
+        .toList();
   }
 
   void _refreshAnnouncements() {
+    if (!mounted) return;
     setState(() {
       _announcementsFuture = _fetchAnnouncements();
     });
   }
 
   Color _getPriorityColor(String priority) {
-    switch (priority) {
+    switch (priority.trim().toLowerCase()) {
       case 'urgent':
+      case 'urgente':
         return Colors.red.shade700;
       case 'important':
+      case 'importante':
         return Colors.orange.shade800;
       case 'normal':
       default:
@@ -55,15 +73,23 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
   }
 
   String _getPriorityLabel(String priority) {
-    switch (priority) {
+    switch (priority.trim().toLowerCase()) {
       case 'urgent':
+      case 'urgente':
         return 'URGENTE';
       case 'important':
+      case 'importante':
         return 'IMPORTANTE';
       case 'normal':
       default:
         return 'INFORMATIVO';
     }
+  }
+
+  String _formatDate(String rawDate) {
+    final trimmed = rawDate.trim();
+    if (trimmed.isEmpty) return '';
+    return trimmed.contains('T') ? trimmed.split('T')[0] : trimmed;
   }
 
   @override
@@ -94,7 +120,13 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
 
               if (snapshot.hasError) {
                 return Center(
-                  child: Text('Error al cargar anuncios: ${snapshot.error}'),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16.0),
+                    child: Text(
+                      'Error al cargar anuncios: ${snapshot.error}',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                 );
               }
 
@@ -105,7 +137,11 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.campaign_outlined, size: 64, color: Colors.grey[400]),
+                      Icon(
+                        Icons.campaign_outlined,
+                        size: 64,
+                        color: Colors.grey[400],
+                      ),
                       const SizedBox(height: 16),
                       const Text(
                         'No hay comunicados publicados aún.',
@@ -124,6 +160,7 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
                   itemBuilder: (context, index) {
                     final item = announcements[index];
                     final priorityColor = _getPriorityColor(item.priority);
+                    final formattedDate = _formatDate(item.createdAt);
 
                     return Card(
                       elevation: 2,
@@ -149,12 +186,20 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
                                     ),
                                   ),
                                 ),
+                                const SizedBox(width: 8),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
                                   decoration: BoxDecoration(
                                     color: priorityColor.withValues(alpha: 0.1),
                                     borderRadius: BorderRadius.circular(20),
-                                    border: Border.all(color: priorityColor.withValues(alpha: 0.4)),
+                                    border: Border.all(
+                                      color: priorityColor.withValues(
+                                        alpha: 0.4,
+                                      ),
+                                    ),
                                   ),
                                   child: Text(
                                     _getPriorityLabel(item.priority),
@@ -170,20 +215,33 @@ class _AnnouncementsListViewState extends State<AnnouncementsListView> {
                             const Divider(height: 24),
                             Text(
                               item.content,
-                              style: const TextStyle(fontSize: 14, color: Colors.black87, height: 1.4),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                color: Colors.black87,
+                                height: 1.4,
+                              ),
                             ),
-                            const SizedBox(height: 16),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                Icon(Icons.access_time, size: 14, color: Colors.grey[500]),
-                                const SizedBox(width: 4),
-                                Text(
-                                  item.createdAt.split('T')[0],
-                                  style: TextStyle(fontSize: 12, color: Colors.grey[500]),
-                                ),
-                              ],
-                            ),
+                            if (formattedDate.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  Icon(
+                                    Icons.access_time,
+                                    size: 14,
+                                    color: Colors.grey[500],
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    formattedDate,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey[500],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ],
                         ),
                       ),

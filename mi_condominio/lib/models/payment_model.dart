@@ -9,7 +9,7 @@ class PaymentModel {
   final double amount;
   final String paymentDate;
   final String status;
-  
+
   // Datos relacionados (joins de Supabase)
   final String tower;
   final String unitNumber;
@@ -34,25 +34,35 @@ class PaymentModel {
   });
 
   factory PaymentModel.fromJson(Map<String, dynamic> json) {
-    // Extrayendo los datos de los JOINs de Supabase de forma segura
-    final unitData = json['units'] ?? {};
-    final receiptData = json['receipts'] ?? {};
+    final rawUnits = json['units'];
+    final Map<String, dynamic> unitData =
+        rawUnits is Map ? Map<String, dynamic>.from(rawUnits) : <String, dynamic>{};
+
+    final rawReceipts = json['receipts'];
+    final Map<String, dynamic> receiptData = rawReceipts is Map
+        ? Map<String, dynamic>.from(rawReceipts)
+        : <String, dynamic>{};
+
+    final rawAmount = json['amount'];
+    final double parsedAmount = rawAmount is num
+        ? rawAmount.toDouble()
+        : double.tryParse(rawAmount?.toString() ?? '') ?? 0.0;
 
     return PaymentModel(
-      id: json['id'] ?? '',
-      buildingId: json['building_id'] ?? '',
-      unitId: json['unit_id'] ?? '',
-      receiptId: json['receipt_id'] ?? '',
-      paymentMethod: json['payment_method'] ?? 'N/A',
-      bankName: json['bank_name'] ?? 'N/A',
-      referenceNumber: json['reference_number'] ?? 'N/A',
-      amount: double.tryParse(json['amount'].toString()) ?? 0.0,
-      paymentDate: json['payment_date'] ?? '',
-      status: json['status'] ?? 'under_review',
-      tower: unitData['tower'] ?? 'Torre',
-      unitNumber: unitData['unit_number'] ?? 'N/A',
-      ownerName: unitData['owner_name'] ?? 'Sin asignar',
-      receiptPeriod: receiptData['period'] ?? 'N/A',
+      id: json['id']?.toString() ?? '',
+      buildingId: json['building_id']?.toString() ?? '',
+      unitId: json['unit_id']?.toString() ?? '',
+      receiptId: json['receipt_id']?.toString() ?? '',
+      paymentMethod: json['payment_method']?.toString() ?? 'N/A',
+      bankName: json['bank_name']?.toString() ?? 'N/A',
+      referenceNumber: json['reference_number']?.toString() ?? 'N/A',
+      amount: parsedAmount,
+      paymentDate: json['payment_date']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'under_review',
+      tower: unitData['tower']?.toString() ?? 'Torre',
+      unitNumber: unitData['unit_number']?.toString() ?? 'N/A',
+      ownerName: unitData['owner_name']?.toString() ?? 'Sin asignar',
+      receiptPeriod: receiptData['period']?.toString() ?? 'N/A',
     );
   }
 }

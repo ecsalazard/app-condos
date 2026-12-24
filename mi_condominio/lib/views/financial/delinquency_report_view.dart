@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../../core/utils/building_context.dart'; // 👈 Importamos nuestro gestor global de edificios
+import '../../core/utils/building_context.dart';
 
 class DelinquencyReportView extends StatefulWidget {
   const DelinquencyReportView({super.key});
@@ -12,21 +12,21 @@ class DelinquencyReportView extends StatefulWidget {
 class _DelinquencyReportViewState extends State<DelinquencyReportView> {
   final supabase = Supabase.instance.client;
   bool _isLoading = true;
+  String? _lastBuildingId;
 
   // Estadísticas financieras
   double _totalCollected = 0.0;
   double _totalPending = 0.0;
   int _totalUnits = 0;
   int _delinquentUnitsCount = 0;
-  
-  List<Map<String, dynamic>> _delinquentUnitsList = [];
+
+  List> _delinquentUnitsList = [];
 
   @override
   void initState() {
     super.initState();
+    _lastBuildingId = BuildingContext.instance.selectedBuildingId;
     _fetchFinancialStats();
-
-    // Escuchamos si el superadmin cambia de edificio arriba para recargar automáticamente
     BuildingContext.instance.addListener(_onBuildingChanged);
   }
 
@@ -37,68 +37,99 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
   }
 
   void _onBuildingChanged() {
-    if (mounted) {
+    final currentBuildingId = BuildingContext.instance.selectedBuildingId;
+    if (mounted && currentBuildingId != _lastBuildingId) {
+      _lastBuildingId = currentBuildingId;
       _fetchFinancialStats();
     }
   }
 
+  bool _isPaidStatus(String status) {
+    final normalized = status.trim().toLowerCase();
+    return normalized == 'paid' ||
+        normalized == 'pagado' ||
+        normalized == 'conciliado' ||
+        normalized == 'al día' ||
+        normalized == 'al dia';
+  }
+
+  bool _isUpToDateUnitStatus(String status) {
+    final normalized = status.trim().toLowerCase();
+    return normalized == 'al día' ||
+        normalized == 'al dia' ||
+        normalized == 'solvent' ||
+        normalized == 'solvente' ||
+        normalized == 'paid';
+  }
+
   Future<void> _fetchFinancialStats() async {
-    setState(() => _isLoading = true);
+    final buildingId = BuildingContext.instance.selectedBuildingId;
+    _lastBuildingId = buildingId;
+
+    if (!mounted) return;
+    setState(() {
+      _isLoading = true;
+      if (buildingId == null || buildingId.isEmpty) {
+        _totalCollected = 0.0;
+        _totalPending = 0.0;
+        _totalUnits = 0;
+        _delinquentUnitsCount = 0;
+        _delinquentUnitsList = [];
+      }
+    });
+
+    if (buildingId == null || buildingId.isEmpty) {
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
 
     try {
-      // 1. Obtenemos el building_id activo directamente del contexto global
-      final buildingId = BuildingContext.instance.selectedBuildingId;
-      if (buildingId == null) {
-        setState(() {
-          _totalCollected = 0.0;
-          _totalPending = 0.0;
-          _totalUnits = 0;
-          _delinquentUnitsCount = 0;
-          _delinquentUnitsList = [];
-          _isLoading = false;
-        });
-        return;
-      }
-
-      // 2. Obtener todas las unidades de este edificio específico
+      // 1. Obtener todas las unidades de este edificio específico
       final unitsResponse = await supabase
           .from('units')
           .select()
           .eq('building_id', buildingId);
 
-      final units = List<Map<String, dynamic>>.from(unitsResponse);
-      _totalUnits = units.length;
+      final units = (unitsResponse as List)
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
 
-      // 3. Obtener recibos para calcular recaudación y morosidad de este edificio
+      // 2. Obtener recibos para calcular recaudación y morosidad de este edificio
       final receiptsResponse = await supabase
           .from('receipts')
           .select()
           .eq('building_id', buildingId);
 
-      final receipts = List<Map<String, dynamic>>.from(receiptsResponse);
+      final receipts = (receiptsResponse as List)
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
 
       double collected = 0.0;
       double pending = 0.0;
-      Set<String> delinquentUnitIds = {};
+      final Set<String> delinquentUnitIds = {};
 
-      for (var receipt in receipts) {
+      for (final receipt in receipts) {
         final double amount = (receipt['amount'] as num?)?.toDouble() ?? 0.0;
-        final String status = receipt['status'] ?? 'Pendiente';
+        final String status = (receipt['status'] ?? 'pendiente').toString();
 
-        if (status.toLowerCase() == 'pagado' || status.toLowerCase() == 'al día') {
+        if (_isPaidStatus(status)) {
           collected += amount;
         } else {
           pending += amount;
-          if (receipt['unit_id'] != null) {
-            delinquentUnitIds.add(receipt['unit_id']);
+          final unitId = receipt['unit_id']?.toString();
+          if (unitId != null && unitId.isNotEmpty) {
+            delinquentUnitIds.add(unitId);
           }
         }
       }
 
-      // Filtrar unidades que tienen estado de morosidad o recibos pendientes
-      List<Map<String, dynamic>> delinquentDetails = [];
-      for (var unit in units) {
-        if (unit['status'] != 'Al día' || delinquentUnitIds.contains(unit['id'])) {
+      // Filtrar unidades con estado no solvente o con recibos pendientes
+      final List> delinquentDetails = [];
+      for (final unit in units) {
+        final unitId = unit['id']?.toString() ?? '';
+        final unitStatus = (unit['status'] ?? '').toString();
+        if (!_isUpToDateUnitStatus(unitStatus) ||
+            (unitId.isNotEmpty && delinquentUnitIds.contains(unitId))) {
           delinquentDetails.add(unit);
         }
       }
@@ -106,6 +137,7 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
       if (!mounted) return;
 
       setState(() {
+        _totalUnits = units.length;
         _totalCollected = collected;
         _totalPending = pending;
         _delinquentUnitsCount = delinquentDetails.length;
@@ -116,7 +148,10 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
       if (!mounted) return;
       setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error al cargar estadísticas: $e'), backgroundColor: Colors.red),
+        SnackBar(
+          content: Text('Error al cargar estadísticas: $e'),
+          backgroundColor: Colors.red,
+        ),
       );
     }
   }
@@ -149,7 +184,6 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // Tarjetas de Métricas Principales
                         Row(
                           children: [
                             Expanded(
@@ -194,30 +228,39 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
                           ],
                         ),
                         const SizedBox(height: 28),
-
-                        // Sección de Listado de Morosos
                         const Text(
                           'Detalle de Unidades en Morosidad',
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.indigo),
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.indigo,
+                          ),
                         ),
                         const SizedBox(height: 12),
-
                         _delinquentUnitsList.isEmpty
                             ? Container(
                                 padding: const EdgeInsets.all(32),
                                 decoration: BoxDecoration(
                                   color: Colors.white,
                                   borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: Colors.grey.shade300),
+                                  border:
+                                      Border.all(color: Colors.grey.shade300),
                                 ),
                                 child: const Column(
                                   children: [
-                                    Icon(Icons.check_circle_outline, size: 48, color: Colors.green),
+                                    Icon(
+                                      Icons.check_circle_outline,
+                                      size: 48,
+                                      color: Colors.green,
+                                    ),
                                     SizedBox(height: 12),
                                     Text(
                                       '¡Excelente noticia! No hay unidades morosas registradas en este edificio.',
                                       textAlign: TextAlign.center,
-                                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w500,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -228,27 +271,54 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
                                 itemCount: _delinquentUnitsList.length,
                                 itemBuilder: (context, index) {
                                   final unit = _delinquentUnitsList[index];
+                                  final unitNumber =
+                                      (unit['unit_number'] ?? 'N/A').toString();
+                                  final tower =
+                                      (unit['tower'] ?? 'Única').toString();
+                                  final status =
+                                      (unit['status'] ?? 'Atrasado').toString();
+
                                   return Card(
                                     elevation: 2,
                                     margin: const EdgeInsets.only(bottom: 10),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
                                     child: ListTile(
                                       leading: CircleAvatar(
                                         backgroundColor: Colors.red.shade100,
-                                        child: Icon(Icons.error_outline, color: Colors.red.shade800),
+                                        child: Icon(
+                                          Icons.error_outline,
+                                          color: Colors.red.shade800,
+                                        ),
                                       ),
-                                      title: Text('Unidad: ${unit['unit_number']}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                                      subtitle: Text('Torre / Sección: ${unit['tower'] ?? 'Única'}'),
+                                      title: Text(
+                                        'Unidad: $unitNumber',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      subtitle: Text('Torre / Sección: $tower'),
                                       trailing: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
                                         decoration: BoxDecoration(
                                           color: Colors.red.shade50,
-                                          borderRadius: BorderRadius.circular(12),
-                                          border: Border.all(color: Colors.red.shade300),
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border: Border.all(
+                                            color: Colors.red.shade300,
+                                          ),
                                         ),
                                         child: Text(
-                                          unit['status'] ?? 'Atrasado',
-                                          style: TextStyle(color: Colors.red.shade800, fontWeight: FontWeight.bold, fontSize: 12),
+                                          status,
+                                          style: TextStyle(
+                                            color: Colors.red.shade800,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 12,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -264,14 +334,23 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
     );
   }
 
-  Widget _buildMetricCard({required String title, required String amount, required IconData icon, required Color color}) {
+  Widget _buildMetricCard({
+    required String title,
+    required String amount,
+    required IconData icon,
+    required Color color,
+  }) {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
-          BoxShadow(color: Colors.grey.withValues(alpha: 0.1), blurRadius: 6, offset: const Offset(0, 3)),
+          BoxShadow(
+            color: Colors.grey.withValues(alpha: 0.1),
+            blurRadius: 6,
+            offset: const Offset(0, 3),
+          ),
         ],
         border: Border.all(color: color.withValues(alpha: 0.2)),
       ),
@@ -281,14 +360,25 @@ class _DelinquencyReportViewState extends State<DelinquencyReportView> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(title, style: TextStyle(color: Colors.grey[600], fontSize: 13, fontWeight: FontWeight.w500)),
+              Text(
+                title,
+                style: TextStyle(
+                  color: Colors.grey[600],
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
               Icon(icon, color: color, size: 22),
             ],
           ),
           const SizedBox(height: 12),
           Text(
             amount,
-            style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: color),
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.bold,
+              color: color,
+            ),
           ),
         ],
       ),
